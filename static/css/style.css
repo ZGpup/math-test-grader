@@ -195,6 +195,9 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
   user-select: none;
 }
 .sheet img { display: block; width: 100%; -webkit-user-drag: none; }
+/* Pinch zoom on the grading page widens the sheet itself rather than scaling it, so annotation
+   sizes (container units) and positions (percentages) follow and placing a comment stays exact. */
+#sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
 .sheet.drop-target { outline: 2px solid var(--accent); }
 
 /* The answer key is a column of its own beside the student's work, holding every key page and

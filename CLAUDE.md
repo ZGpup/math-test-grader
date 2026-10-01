@@ -44,7 +44,7 @@ uv run pytest
 7. Results: review the table with the average, median, high and low below it, download the CSV,
    export annotated PDFs.
 
-Keyboard: grading uses `←`/`→` to change students, `a` to show the answer key beside the work, and `Enter` for Next. In a comment box, `Enter` saves it and `shift`+`Enter` starts a new line. Matching uses typing to filter the roster, `Enter` to assign the top match, and `↑`/`↓` to change tests.
+Keyboard: grading uses `←`/`→` to change students, `a` to show the answer key beside the work, `0` to undo a pinch zoom, and `Enter` for Next. In a comment box, `Enter` saves it and `shift`+`Enter` starts a new line. Matching uses typing to filter the roster, `Enter` to assign the top match, and `↑`/`↓` to change tests.
 
 ## Layout
 
@@ -114,6 +114,7 @@ Grading
 - A comment reaches a test two ways and no others: dragged out of the sidebar, or written in the box a double-click opens where it will sit. Nothing places one by itself — writing a comment in the sidebar only adds it to the list, clicking a row does nothing, and there is no key that applies one. Where a comment lands is always where it was put, so a box never turns up on a page nobody put it on. That is also why there is no longer a default spot: every placement has one the grader chose.
 - The box a double-click opens is a piece of the interface sitting on the page (`.spot-form`), not part of the sheet: it keeps the interface's own font size rather than the page's container units, and it is narrow so it covers as little of the work as it can. It closes on Escape, on Cancel, and on any render — a box written for one page must not be left hanging over another.
 - Comment text may run to several lines. The box wraps and grows with what is typed instead of scrolling past one line; a typed line break stands. On screen that is `white-space: pre-line` and in the export `render_label` wraps each typed line on its own, so runs of spaces collapse in both and the export still matches the screen.
+- A two-finger pinch zooms the student's page (0.5× to 5×) about the point under the fingers, and `0` puts it back. The zoom widens the sheet (`--zoom` on `#sheet`) instead of applying a CSS transform, so annotation boxes, which are container units and percentages of the sheet, grow with it and every placement read from the image's rect stays exact. Chrome and Firefox send a pinch as `wheel` with `ctrlKey`; Safari and the app's WebKit window send `gesturestart`/`gesturechange` with a cumulative scale, and the wheel path is ignored while a gesture runs so a pinch never counts twice. The zoom is kept across students and pages, so the next test opens on the same spot.
 - "Duplicate" copies a comment into the row below it and opens that copy for editing, for the mistake that is a slight variation of another. The copy is a comment of its own from the start: the position shift happens in the database (`POST /api/comments/{id}/duplicate`), so the order after a reload is the order on screen.
 
 Anonymous grading

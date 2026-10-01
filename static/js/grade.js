@@ -435,6 +435,51 @@ sheet.addEventListener('dblclick', (e) => {
   openSpot(clamp((e.clientX - rect.left) / rect.width, 0, 1), clamp((e.clientY - rect.top) / rect.height, 0, 1));
 });
 
+// ------------------------------------------------------------------ zoom
+
+// A two-finger pinch zooms the student's page about the point under the fingers. The sheet is
+// made wider rather than scaled, so comment boxes grow with it and every rect-based placement
+// above stays exact. The zoom is kept across students and pages: the same spot on the next test.
+const viewer = $('#viewer');
+let zoom = 1;
+let gesturing = false; // WebKit sends its own gesture events; ignore its ctrl+wheel while they run
+
+function zoomTo(z, clientX, clientY) {
+  z = clamp(z, 0.5, 5);
+  if (z === zoom) return;
+  const before = sheet.getBoundingClientRect();
+  const fx = (clientX - before.left) / before.width;
+  const fy = (clientY - before.top) / before.height;
+  zoom = z;
+  sheet.style.setProperty('--zoom', z);
+  const after = sheet.getBoundingClientRect();
+  viewer.scrollLeft += after.left + fx * after.width - clientX;
+  viewer.scrollTop += after.top + fy * after.height - clientY;
+}
+
+// Chrome and Firefox report a trackpad pinch as a wheel event with ctrlKey set.
+viewer.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (!gesturing) zoomTo(zoom * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+}, { passive: false });
+
+// Safari and the app's WebKit window report it as gesture events carrying a cumulative scale.
+let gestureStart = 1;
+viewer.addEventListener('gesturestart', (e) => {
+  e.preventDefault();
+  gesturing = true;
+  gestureStart = zoom;
+});
+viewer.addEventListener('gesturechange', (e) => {
+  e.preventDefault();
+  zoomTo(gestureStart * e.scale, e.clientX, e.clientY);
+});
+viewer.addEventListener('gestureend', (e) => {
+  e.preventDefault();
+  gesturing = false;
+});
+
 // ------------------------------------------------------------------ comments
 
 // A copy right below the original, opened for editing: the mistake that is a slight variation of
@@ -559,6 +604,10 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'a' || e.key === 'A') {
     e.preventDefault();
     toggleKey();
+  } else if (e.key === '0') {
+    e.preventDefault();
+    const r = viewer.getBoundingClientRect();
+    zoomTo(1, r.left, r.top);
   } else if (e.key === 'Escape') {
     closeSpot();
   }
