@@ -341,8 +341,12 @@ button.wide { display: block; width: 100%; margin-top: 8px; padding: 6px; }
 .organize .head .muted { font-size: 12px; }
 .organize .slot { height: 154px; display: flex; flex-direction: column; justify-content: center; font-size: 13px; }
 .organize .slot .row { gap: 6px; margin-top: 4px; }
-.organize .cell { position: relative; height: 154px; border: 1px solid var(--border); background: var(--bg); cursor: grab; }
-.organize .cell img { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* WebKit (Safari and the app's window) starts a text selection instead of a drag when the press
+   lands on an image marked draggable=false, so the image takes no pointer events at all and the
+   press always lands on the cell, which is the thing being dragged. */
+.organize { user-select: none; -webkit-user-select: none; }
+.organize .cell { position: relative; height: 154px; border: 1px solid var(--border); background: var(--bg); cursor: grab; -webkit-user-drag: element; }
+.organize .cell img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .organize .cell:hover { border-color: var(--accent); }
 .organize .cell.dragging { opacity: 0.35; }
 .organize .cell.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }

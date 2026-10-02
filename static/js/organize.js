@@ -60,7 +60,7 @@ function cell(i) {
   }, label);
   const el = h('div', { class: 'cell', draggable: true },
     h('img', {
-      src: pageUrl(S.batch.key, p.scan_page, true), alt: '', loading: 'lazy', draggable: false, class: flipClass(p),
+      src: pageUrl(S.batch.key, p.scan_page, true), alt: '', loading: 'lazy', class: flipClass(p),
     }),
     h('span', { class: 'pnum' }, `p. ${p.scan_page + 1}`),
     h('span', { class: 'tools' },
@@ -68,11 +68,17 @@ function cell(i) {
       flipButton('mirrored', '⇄', 'Mirrored')));
   el.addEventListener('click', () => showImage(pageUrl(S.batch.key, p.scan_page), flipClass(p)));
   el.addEventListener('dragstart', (e) => {
+    // text/plain as well: WebKit drops a drag whose data has no type it knows.
     e.dataTransfer.setData('application/x-page', String(i));
+    e.dataTransfer.setData('text/plain', String(i));
     e.dataTransfer.effectAllowed = 'move';
     el.classList.add('dragging');
   });
+  // A cancelled drag does not always end with dragend in WebKit, so the next press clears it too.
   el.addEventListener('dragend', () => el.classList.remove('dragging'));
+  el.addEventListener('mousedown', () => {
+    document.querySelectorAll('.organize .dragging').forEach((c) => c.classList.remove('dragging'));
+  });
   el.addEventListener('dragover', (e) => {
     if (!e.dataTransfer.types.includes('application/x-page')) return;
     e.preventDefault();
