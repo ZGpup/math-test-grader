@@ -195,6 +195,11 @@ function annBox(a, c) {
   });
   box.append(remove);
   box.addEventListener('pointerdown', (e) => startMove(e, box, a));
+  // Double-click edits it in place, in the same box a double-click on the page writes one in.
+  box.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    openSpot(a.x, a.y, c);
+  });
   return box;
 }
 
@@ -391,24 +396,37 @@ function closeSpot() {
   spot = null;
 }
 
-function openSpot(x, y) {
+// With a comment, the box edits that placed comment where it sits instead of writing a new one.
+// The text and points belong to the comment, so the change shows on every test that uses it,
+// exactly as the sidebar's Edit does; the box says so when there is more than this one.
+function openSpot(x, y, edit = null) {
   closeSpot();
   const preview = h('div', { class: 'preview' });
-  const text = commentBox('', preview, 'Comment here');
-  const ded = h('input', { type: 'number', step: 'any', value: '0', title: DED_HINT });
+  const text = commentBox(edit ? edit.text : '', preview, 'Comment here');
+  const ded = h('input', { type: 'number', step: 'any', value: String(edit ? edit.deduction : 0), title: DED_HINT });
+  const uses = edit ? usesOf(edit) : 0;
   const form = h('form', { class: 'comment-form spot-form' },
     text, preview,
     h('div', { class: 'row' },
       h('label', { title: DED_HINT }, 'Points off ', ded),
       h('span', { class: 'spacer' }),
       h('button', { type: 'button', onclick: closeSpot }, 'Cancel'),
-      h('button', { class: 'primary' }, 'Place')));
+      h('button', { class: 'primary' }, edit ? 'Save' : 'Place')),
+    uses > 1 ? h('div', { class: 'muted' }, `Also changes it on the ${uses - 1} other ${uses === 2 ? 'test' : 'tests'} using it`) : null);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const value = text.value.trim();
     const deduction = parseFloat(ded.value || '0');
     if (!value) return;
     if (!Number.isFinite(deduction)) return showError('Points off must be a number');
+    if (edit) {
+      await PATCH(`/api/comments/${edit.id}`, { text: value, deduction });
+      edit.text = value;
+      edit.deduction = deduction;
+      closeSpot();
+      render();
+      return;
+    }
     const p = problem();
     const c = await POST(`/api/problems/${p.id}/comments`, { text: value, deduction });
     p.comments.push(c);

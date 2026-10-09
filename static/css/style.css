@@ -234,7 +234,8 @@ button#answer-key.on { background: var(--accent); border-color: var(--accent); c
   max-width: 35cqw;
   padding: 0.3em;
   border: 1px solid var(--accent);
-  background: rgba(255, 255, 255, 0.9);
+  /* See-through enough to read the student's work under it; app/export.py ANN_FILL_OPACITY matches. */
+  background: rgba(255, 255, 255, 0.6);
   color: var(--text);
   cursor: move;
   touch-action: none;
@@ -371,6 +372,9 @@ table.results tr.absent td, table.results tr.unmatched td { color: var(--muted);
 table.results tfoot td { background: var(--bg-alt); }
 table.results tfoot td:first-child { font-weight: bold; }
 table.results tfoot tr:first-child td { border-top: 2px solid var(--border); }
+table.results th.pdf { cursor: default; }
+table.results td.pdf { text-align: right; white-space: nowrap; }
+table.results tr.unmatched td.pdf a { color: var(--accent); }
 .legend { font-size: 13px; }
 .legend .swatch { display: inline-block; width: 22px; height: 12px; vertical-align: middle; background: repeating-linear-gradient(135deg, var(--bg-sunken) 0 4px, var(--bg-alt) 4px 8px); border: 1px solid var(--border); }
 

@@ -62,6 +62,36 @@ def test_export_pdfs(client, assignment, fixtures):
     assert sorted(names) == ["Quiz_3/Example_Alice.pdf", "Quiz_3/Sample_Bob.pdf", "Quiz_3/Testcase_Carol.pdf"]
 
 
+def test_export_one_pdf(client, assignment):
+    """One test downloads on its own, built on request, and leaves the zip export alone."""
+    aid = assignment["id"]
+    p1 = assignment["problems"][0]["id"]
+    s1, s2, _ = [s["id"] for s in assignment["submissions"]]
+    place(client, s1, add_comment(client, p1, r"Check $2x = 8$", 2), page=1, x=0.6, y=0.1)
+
+    r = client.get(f"/api/assignments/{aid}/submissions/{s1}/export.pdf")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/pdf"
+    assert "Example_Alice.pdf" in r.headers["content-disposition"]
+    with pymupdf.open(stream=r.content, filetype="pdf") as doc:
+        assert doc.page_count == 5
+        assert "38 / 40" in doc[0].get_text()
+        assert len(doc[1].get_images()) > 1
+
+    # An unmatched test can be downloaded too, under a name of its own.
+    client.put(f"/api/submissions/{s2}/student", json={"student_id": None})
+    r = client.get(f"/api/assignments/{aid}/submissions/{s2}/export.pdf")
+    assert r.status_code == 200
+    assert f"Unmatched_{s2}.pdf" in r.headers["content-disposition"]
+
+    from app import db
+
+    assert not (db.data_dir() / "exports").exists()
+    other = client.post("/api/courses", json={"name": "Other"}).json()["id"]
+    other_aid = client.post(f"/api/courses/{other}/assignments", json={"name": "X"}).json()["id"]
+    assert client.get(f"/api/assignments/{other_aid}/submissions/{s1}/export.pdf").status_code == 404
+
+
 def test_export_duplex_uses_mapped_cover(client, fixtures):
     cid = client.post("/api/courses", json={"name": "C"}).json()["id"]
     client.put(f"/api/courses/{cid}/roster", json={"text": "Ann One\nBen Two\nCy Three"})

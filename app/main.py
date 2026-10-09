@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote
 
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -921,6 +922,20 @@ def export_pdfs(assignment_id: int):
         assignment_row(conn, assignment_id)
         files, _ = export.export_pdfs(conn, assignment_id)
     return {"count": len(files), "files": [f.name for f in files], "zip": f"/api/assignments/{assignment_id}/export.zip"}
+
+
+@app.get("/api/assignments/{assignment_id}/submissions/{submission_id}/export.pdf")
+def export_one_pdf(assignment_id: int, submission_id: int):
+    """One annotated test, built on request and written nowhere, so it never touches the zip export."""
+    with db.session() as conn:
+        assignment_row(conn, assignment_id)
+        result = export.export_one(conn, assignment_id, submission_id)
+    if result is None:
+        raise HTTPException(404, "Not found")
+    body, filename = result
+    # Names may be non-ASCII ("José"), which a plain filename="" header can't carry.
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(body, media_type="application/pdf", headers={"Content-Disposition": disposition})
 
 
 @app.get("/api/assignments/{assignment_id}/export.zip")

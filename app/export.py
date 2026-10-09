@@ -27,6 +27,7 @@ INK = (0.11, 0.14, 0.16)  # --text
 ANN_FONT = 0.016
 ANN_MAX_WIDTH = 0.35
 ANN_PAD = 0.3  # in font sizes
+ANN_FILL_OPACITY = 0.6  # the .ann background, see-through so the work under it still reads
 SUMMARY_FONT = 0.018
 LABEL_DPI = 300
 
@@ -262,7 +263,7 @@ def _draw_annotation(page: pymupdf.Page, x: float, y: float, lines: list[tuple[b
     x0 = min(max(0.0, x * W), max(0.0, W - box_w))
     y0 = min(max(0.0, y * H), max(0.0, H - box_h))
     page.draw_rect(
-        pymupdf.Rect(x0, y0, x0 + box_w, y0 + box_h), color=ACCENT, fill=(1, 1, 1), width=0.8, fill_opacity=0.9
+        pymupdf.Rect(x0, y0, x0 + box_w, y0 + box_h), color=ACCENT, fill=(1, 1, 1), width=0.8, fill_opacity=ANN_FILL_OPACITY
     )
     top = y0 + pad
     for png, w, h in lines:
@@ -304,9 +305,89 @@ def _draw_summary(page: pymupdf.Page, rows: list[tuple[str, str]]) -> None:
         )
 
 
+class _Exporter:
+    """What every test of an assignment shares when drawn: problems, scores, comments, open scans."""
+
+    def __init__(self, conn: sqlite3.Connection, assignment_id: int):
+        self.conn = conn
+        self.cover_page = conn.execute(
+            "SELECT cover_page FROM assignments WHERE id = ?", (assignment_id,)
+        ).fetchone()["cover_page"]
+        self.probs = db.problems(conn, assignment_id)
+        self.possible = sum(p["max_points"] for p in self.probs)
+        self.scores = db.score_table(conn, assignment_id)
+        self.comments = {
+            r["id"]: r
+            for r in conn.execute(
+                """SELECT c.id, c.text, c.deduction FROM comments c
+                   JOIN problems p ON p.id = c.problem_id WHERE p.assignment_id = ?""",
+                (assignment_id,),
+            )
+        }
+        self.labels: dict[tuple, list] = {}
+        self.sources: dict[str, pymupdf.Document] = {}
+
+    def close(self) -> None:
+        for doc in self.sources.values():
+            doc.close()
+
+    def build(self, sub: dict) -> pymupdf.Document:
+        """One test with its comments drawn on and its score box."""
+        if sub["key"] not in self.sources:
+            self.sources[sub["key"]] = pymupdf.open(db.data_dir() / "uploads" / f"{sub['key']}.pdf")
+        out = _build_submission(self.sources[sub["key"]], sub["pages"])
+        annotations = self.conn.execute(
+            "SELECT comment_id, page, x, y FROM annotations WHERE submission_id = ? ORDER BY id", (sub["id"],)
+        )
+        for ann in annotations:
+            if ann["page"] >= out.page_count:
+                continue
+            page = out[ann["page"]]
+            comment = self.comments[ann["comment_id"]]
+            W = page.rect.width
+            key = (comment["id"], round(W, 1))
+            if key not in self.labels:
+                self.labels[key] = render_label(
+                    comment["text"],
+                    comment["deduction"],
+                    ANN_FONT * W,
+                    ANN_MAX_WIDTH * W - 2 * ANN_PAD * ANN_FONT * W,
+                )
+            _draw_annotation(page, ann["x"], ann["y"], self.labels[key])
+        probs, scores = self.probs, self.scores
+        earned = sum(scores[(sub["id"], p["id"])] for p in probs)
+        summary = [(p["label"], f"{fmt_num(scores[(sub['id'], p['id'])])} / {fmt_num(p['max_points'])}") for p in probs]
+        summary.append(("Total", f"{fmt_num(earned)} / {fmt_num(self.possible)}"))
+        # With no cover page the score box goes on the first page of the test.
+        _draw_summary(out[pdf.cover_offset(sub["page_map"], self.cover_page, out.page_count)], summary)
+        return out
+
+
+def submission_filename(sub: dict) -> str:
+    """`<Last>_<First>` for a matched test, `Unmatched_<id>` otherwise; no extension."""
+    if sub["student_id"] is None:
+        return f"Unmatched_{sub['id']}"
+    return safe_filename(f"{sub['last_name']}_{sub['first_name']}") or f"submission_{sub['id']}"
+
+
+def export_one(conn: sqlite3.Connection, assignment_id: int, submission_id: int) -> tuple[bytes, str] | None:
+    """One test as PDF bytes plus its file name, or None when the assignment has no such test."""
+    sub = next((s for s in db.submissions(conn, assignment_id) if s["id"] == submission_id), None)
+    if sub is None:
+        return None
+    exporter = _Exporter(conn, assignment_id)
+    try:
+        out = exporter.build(sub)
+        data = out.tobytes(garbage=3, deflate=True)
+        out.close()
+    finally:
+        exporter.close()
+    return data, submission_filename(sub) + ".pdf"
+
+
 def export_pdfs(conn: sqlite3.Connection, assignment_id: int) -> tuple[list[Path], Path]:
     """Write exports/<assignment>/<Last>_<First>.pdf for every matched submission, plus a zip."""
-    a = conn.execute("SELECT name, cover_page FROM assignments WHERE id = ?", (assignment_id,)).fetchone()
+    a = conn.execute("SELECT name FROM assignments WHERE id = ?", (assignment_id,)).fetchone()
     data = db.data_dir()
     folder = safe_filename(a["name"]) or f"assignment_{assignment_id}"
     out_dir = data / "exports" / folder
@@ -314,62 +395,24 @@ def export_pdfs(conn: sqlite3.Connection, assignment_id: int) -> tuple[list[Path
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
 
-    probs = db.problems(conn, assignment_id)
-    possible = sum(p["max_points"] for p in probs)
-    scores = db.score_table(conn, assignment_id)
-    comments = {
-        r["id"]: r
-        for r in conn.execute(
-            """SELECT c.id, c.text, c.deduction FROM comments c
-               JOIN problems p ON p.id = c.problem_id WHERE p.assignment_id = ?""",
-            (assignment_id,),
-        )
-    }
-    labels: dict[tuple, list] = {}
-    sources: dict[str, pymupdf.Document] = {}
+    exporter = _Exporter(conn, assignment_id)
     written: list[Path] = []
     try:
         for sub in db.submissions(conn, assignment_id, roster_order=True):
             if sub["student_id"] is None:
                 continue
-            name = safe_filename(f"{sub['last_name']}_{sub['first_name']}") or f"submission_{sub['id']}"
+            name = submission_filename(sub)
             path = out_dir / f"{name}.pdf"
             n = 2
             while path in written:
                 path = out_dir / f"{name}_{n}.pdf"
                 n += 1
-            if sub["key"] not in sources:
-                sources[sub["key"]] = pymupdf.open(data / "uploads" / f"{sub['key']}.pdf")
-            out = _build_submission(sources[sub["key"]], sub["pages"])
-            annotations = conn.execute(
-                "SELECT comment_id, page, x, y FROM annotations WHERE submission_id = ? ORDER BY id", (sub["id"],)
-            )
-            for ann in annotations:
-                if ann["page"] >= out.page_count:
-                    continue
-                page = out[ann["page"]]
-                comment = comments[ann["comment_id"]]
-                W = page.rect.width
-                key = (comment["id"], round(W, 1))
-                if key not in labels:
-                    labels[key] = render_label(
-                        comment["text"],
-                        comment["deduction"],
-                        ANN_FONT * W,
-                        ANN_MAX_WIDTH * W - 2 * ANN_PAD * ANN_FONT * W,
-                    )
-                _draw_annotation(page, ann["x"], ann["y"], labels[key])
-            earned = sum(scores[(sub["id"], p["id"])] for p in probs)
-            summary = [(p["label"], f"{fmt_num(scores[(sub['id'], p['id'])])} / {fmt_num(p['max_points'])}") for p in probs]
-            summary.append(("Total", f"{fmt_num(earned)} / {fmt_num(possible)}"))
-            # With no cover page the score box goes on the first page of the test.
-            _draw_summary(out[pdf.cover_offset(sub["page_map"], a["cover_page"], out.page_count)], summary)
+            out = exporter.build(sub)
             out.save(path, garbage=3, deflate=True)
             out.close()
             written.append(path)
     finally:
-        for doc in sources.values():
-            doc.close()
+        exporter.close()
 
     zip_path = data / "exports" / f"{folder}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:

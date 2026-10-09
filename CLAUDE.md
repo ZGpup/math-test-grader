@@ -39,10 +39,11 @@ uv run pytest
    upside down or mirrored, then press "Order is correct".
 5. Match names: click the student for each cover page.
 6. Grade: pick a problem, then put comments on the page — drag one out of the sidebar, or double-click
-   the page to write one right there. Press Enter for the next student.
+   the page to write one right there; double-click a placed one to change it. Press Enter for the
+   next student.
    Tick "Anonymous grading" on the assignment first to grade without the names.
 7. Results: review the table with the average, median, high and low below it, download the CSV,
-   export annotated PDFs.
+   export annotated PDFs, or download one student's from the PDF link on their row.
 
 Keyboard: grading uses `←`/`→` to change students, `a` to show the answer key beside the work, `0` to undo a pinch zoom, and `Enter` for Next. In a comment box, `Enter` saves it and `shift`+`Enter` starts a new line. Matching uses typing to filter the roster, `Enter` to assign the top match, and `↑`/`↓` to change tests.
 
@@ -113,6 +114,8 @@ Grading
 - Annotations from other problems on the same page are shown faded and can't be edited. Two problems printed on one page are therefore graded one after the other on the same image, each seeing the other's marks but only owning its own.
 - A comment reaches a test two ways and no others: dragged out of the sidebar, or written in the box a double-click opens where it will sit. Nothing places one by itself — writing a comment in the sidebar only adds it to the list, clicking a row does nothing, and there is no key that applies one. Where a comment lands is always where it was put, so a box never turns up on a page nobody put it on. That is also why there is no longer a default spot: every placement has one the grader chose.
 - The box a double-click opens is a piece of the interface sitting on the page (`.spot-form`), not part of the sheet: it keeps the interface's own font size rather than the page's container units, and it is narrow so it covers as little of the work as it can. It closes on Escape, on Cancel, and on any render — a box written for one page must not be left hanging over another.
+- Double-clicking a placed comment of the current problem opens the same box over it, filled in, to change its text and points there. Those belong to the comment, not to the placement, so the change shows on every test using it, as the sidebar's Edit does; the box says how many other tests that is.
+- Annotation boxes are 60% opaque white (`.ann` background, `ANN_FILL_OPACITY` in the export), so the work under a box can still be read.
 - Comment text may run to several lines. The box wraps and grows with what is typed instead of scrolling past one line; a typed line break stands. On screen that is `white-space: pre-line` and in the export `render_label` wraps each typed line on its own, so runs of spaces collapse in both and the export still matches the screen.
 - A two-finger pinch zooms the student's page (0.5× to 5×) about the point under the fingers, and `0` puts it back. The zoom widens the sheet (`--zoom` on `#sheet`) instead of applying a CSS transform, so annotation boxes, which are container units and percentages of the sheet, grow with it and every placement read from the image's rect stays exact. Chrome and Firefox send a pinch as `wheel` with `ctrlKey`; Safari and the app's WebKit window send `gesturestart`/`gesturechange` with a cumulative scale, and the wheel path is ignored while a gesture runs so a pinch never counts twice. The zoom is kept across students and pages, so the next test opens on the same spot.
 - "Duplicate" copies a comment into the row below it and opens that copy for editing, for the mistake that is a slight variation of another. The copy is a comment of its own from the start: the position shift happens in the database (`POST /api/comments/{id}/duplicate`), so the order after a reload is the order on screen.
@@ -126,6 +129,7 @@ Results and export
 - Below the students, the results table has Average, Median, High and Low rows for the grade, each problem and the total. They cover every test in the table, unmatched ones included, and leave out absent students. They use the current scores like every other cell, so an ungraded problem counts at full points. A median of an even count is the mean of the middle two. The grade is the grade of that statistic's total rather than the statistic of the rounded grades, so an average grade is exactly the average total's grade. The rows stay at the bottom whatever the sort, and are not in the CSV, which stays one row per student for gradebooks.
 - CSV rows are every roster student in roster order. Absent students get empty cells, and unmatched tests are left out (they still appear in the results table). Problem column headers are the problem labels. Grade % rounds half up to 1 decimal, and point values drop trailing zeros (`7`, `7.5`).
 - PDFs are named `<Last>_<First>.pdf` (unsafe characters become `_`, and duplicates get `_2`). Each export replaces the previous one. The score box goes in the top-right corner of the mapped cover page, or of the first page when the test has no cover page. It lists every problem, so several on one page each get their own row.
+- Each row of the results table with a test has a PDF link that downloads that one test (`GET /api/assignments/{a}/submissions/{s}/export.pdf`), drawn exactly as in the full export. It is built on request and written nowhere, so it never disturbs the last zip. An unmatched test downloads as `Unmatched_<id>.pdf`. The name goes in an RFC 5987 `filename*` header, because a plain one can't carry "José".
 - Comment text is drawn with the vendored KaTeX_Main font, and math uses matplotlib mathtext with Computer Modern. Each `$...$` that mathtext can't parse is printed as raw text. Rotated scan pages are normalized before drawing.
 
 Mac app

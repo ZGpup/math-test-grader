@@ -59,6 +59,12 @@ function render() {
       render();
     },
   }, c.title, sort.col === i ? (sort.dir > 0 ? ' ▲' : ' ▼') : '', c.max ? h('span', { class: 'max' }, c.max) : null)));
+  head.append(h('th', { class: 'pdf' }));
+
+  // The last cell of a row with a test downloads that one test as an annotated PDF.
+  const pdfCell = (r) => h('td', { class: 'pdf' }, r.submission_id
+    ? h('a', { href: `/api/assignments/${assignmentId}/submissions/${r.submission_id}/export.pdf`, download: '' }, 'PDF')
+    : null);
 
   const body = sortedRows(cols).map((r) => h('tr', { class: r.status },
     cols.map((c) => {
@@ -73,12 +79,14 @@ function render() {
         });
       }
       return td;
-    })));
-  if (!body.length) body.push(h('tr', { class: 'empty' }, h('td', { colspan: cols.length }, 'No students or tests')));
+    }),
+    pdfCell(r)));
+  if (!body.length) body.push(h('tr', { class: 'empty' }, h('td', { colspan: cols.length + 1 }, 'No students or tests')));
   // Summary rows stay below the students whatever the sort. The name columns hold the label.
   const foot = R.stats.map((s) => h('tr', {},
     h('td', { colspan: 2 }, s.label),
-    cols.slice(2).map((c) => h('td', { class: 'num' }, c.stat(s)))));
+    cols.slice(2).map((c) => h('td', { class: 'num' }, c.stat(s))),
+    h('td', {})));
   $('#results').replaceChildren(h('thead', {}, head), h('tbody', {}, body), h('tfoot', {}, foot));
 }
 
