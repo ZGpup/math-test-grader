@@ -152,20 +152,47 @@ function renderAnswerKey() {
   $('#key-status').textContent = hasKey
     ? `${plural(A.answer_key_pages, 'page', 'pages')}, shown beside the student's work while grading`
     : "Optional. Shown beside the student's work while grading";
+  if (!hasKey) keyPicker = null;
+  $('#key-hint').textContent = hasKey && A.problems.length
+    ? 'Each problem opens on the key page where it sits in the test. Click the problems under a page '
+      + 'to change which ones open there.'
+    : '';
+  const custom = hasKey && A.problems.some((p) => p.key_page >= 0);
+  $('#key-reset').hidden = !custom;
   $('#key-pages').replaceChildren(
     ...(hasKey ? Array.from({ length: A.answer_key_pages }, (_, i) => keyCard(i)) : []));
-  $('#key-map').replaceChildren(...(hasKey && A.problems.length ? [keyMapping()] : []));
 }
 
-// The problems whose answers start on this key page.
-function answers(index) {
-  return A.problems.filter((p) => p.key_at === index).map((p) => p.label);
+// The key page whose problem list is open for picking, or null.
+let keyPicker = null;
+
+// Where "follows the test" lands, which is the rule in app/pdf.py answer_key_page.
+function followsAt(p) {
+  return Math.min(Math.max(p.page, 0), A.answer_key_pages - 1);
 }
 
+// Each key page lists the problems whose answers start on it. Clicking the list opens every
+// problem with a box ticked for the ones here: ticking one moves it to this page (a problem opens
+// on one page only, so it leaves the page it was on), unticking sends it back to following the
+// test. A problem already following the test onto this page has nowhere else to go by unticking,
+// so it is moved by ticking it under the page it belongs on instead.
 function keyCard(index) {
-  const labels = answers(index);
-  const text = labels.length ? `${labels.length > 1 ? 'Problems' : 'Problem'} ${labels.join(', ')}` : '';
-  return h('div', { class: 'page-card' },
+  const here = A.problems.filter((p) => p.key_at === index);
+  const open = keyPicker === index;
+  const text = here.length
+    ? `${here.length > 1 ? 'Problems' : 'Problem'} ${here.map((p) => p.label).join(', ')}`
+    : (A.problems.length ? 'No problems' : '—');
+  const toggle = h('button', {
+    class: `link key-problems${here.length ? '' : ' none'}${open ? ' open' : ''}`,
+    title: A.problems.length ? 'Choose which problems open on this page' : null,
+    disabled: !A.problems.length,
+    onclick: (e) => {
+      e.stopPropagation();  // the card is redrawn, so the close-on-outside-click must not see it
+      keyPicker = open ? null : index;
+      renderAnswerKey();
+    },
+  }, text, A.problems.length ? h('span', { class: 'caret' }, open ? ' ▴' : ' ▾') : null);
+  return h('div', { class: `page-card key-card${open ? ' picking' : ''}` },
     h('img', {
       src: pageUrl(A.answer_key, index, true), alt: '',
       onclick: () => showImage(pageUrl(A.answer_key, index)),
@@ -174,38 +201,57 @@ function keyCard(index) {
       h('div', { class: 'head' },
         h('span', { class: 'muted' }, `p. ${index + 1}`),
         h('span', { class: 'spacer' }),
-        h('span', { class: text ? '' : 'muted' }, text || '—'))));
+        toggle),
+      open ? keyChoices(index) : null));
 }
 
-// Which key page each problem opens at. A key laid out page for page with the test needs nothing
-// here; one whose answers ran onto further pages is set straight problem by problem.
-function keyMapping() {
-  const custom = A.problems.some((p) => p.key_page >= 0);
-  // Where "follows the test" lands, which is the rule in app/pdf.py answer_key_page. It is shown
-  // even for a problem pointed elsewhere, so the option says what going back to it would do.
-  const follows = (p) => Math.min(Math.max(p.page, 0), A.answer_key_pages - 1);
-  const options = (p) => [
-    h('option', { value: '-1', selected: p.key_page < 0 }, `Follows the test (p. ${follows(p) + 1})`),
-    ...Array.from({ length: A.answer_key_pages },
-      (_, i) => h('option', { value: String(i), selected: p.key_page === i }, `p. ${i + 1}`)),
-  ];
-  return h('details', { open: custom },
-    h('summary', {}, `Answer pages: ${custom ? 'chosen per problem' : 'following the test'}`),
-    h('div', { class: 'map' }, h('table', { class: 'grid compact' },
-      h('tr', {}, h('th', {}, 'Problem'), A.problems.map((p) => h('td', {}, p.label))),
-      h('tr', {}, h('th', {}, 'Key page'),
-        A.problems.map((p) => h('td', {}, h('select', {
-          onchange: (e) => setKeyPage(p, parseInt(e.target.value, 10)),
-        }, options(p))))))));
+function keyChoices(index) {
+  return h('div', { class: 'key-choices', onclick: (e) => e.stopPropagation() }, A.problems.map((p) => {
+    const on = p.key_at === index;
+    const stuck = on && p.key_page < 0;  // follows the test onto this very page
+    const where = on
+      ? (p.key_page < 0 ? 'follows the test' : '')
+      : `now p. ${p.key_at + 1}`;
+    return h('label', { class: `check${stuck ? ' stuck' : ''}`, title: stuck
+      ? `Problem ${p.label} sits on p. ${p.page + 1} of the test. Tick it under another page to move it.`
+      : null },
+      h('input', {
+        type: 'checkbox', checked: on, disabled: stuck,
+        onchange: (e) => setKeyPage(p, e.target.checked ? index : -1),
+      }),
+      p.label,
+      where ? h('span', { class: 'muted' }, where) : null);
+  }));
 }
 
 async function setKeyPage(pr, key_page) {
+  // Choosing the page the test already lands on is the same as following the test, and storing
+  // it as such keeps the problem following along if the blank test's pages are changed later.
+  if (key_page === followsAt(pr)) key_page = -1;
   try {
     A = await PATCH(`/api/problems/${pr.id}`, { key_page });
   } finally {
     render();
   }
 }
+
+$('#key-reset').addEventListener('click', async () => {
+  try {
+    for (const p of A.problems.filter((pr) => pr.key_page >= 0)) {
+      A = await PATCH(`/api/problems/${p.id}`, { key_page: -1 });
+    }
+  } finally {
+    keyPicker = null;
+    render();
+  }
+});
+
+// A click anywhere outside the open list closes it.
+document.addEventListener('click', () => {
+  if (keyPicker === null) return;
+  keyPicker = null;
+  renderAnswerKey();
+});
 
 $('#key-file').addEventListener('change', async (e) => {
   const file = e.target.files[0];
