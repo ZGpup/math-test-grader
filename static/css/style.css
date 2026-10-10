@@ -340,6 +340,7 @@ button.wide { display: block; width: 100%; margin-top: 8px; padding: 6px; }
 .organize .col.labels { position: sticky; left: 0; z-index: 2; width: 118px; background: var(--bg-sunken); }
 .organize .head { height: 40px; font-size: 14px; line-height: 1.25; overflow: hidden; }
 .organize .head .muted { font-size: 12px; }
+.organize .col.spare { padding-left: 10px; border-left: 1px dashed var(--border); }
 .organize .slot { height: 154px; display: flex; flex-direction: column; justify-content: center; font-size: 13px; }
 .organize .slot .row { gap: 6px; margin-top: 4px; }
 /* WebKit (Safari and the app's window) starts a text selection instead of a drag when the press

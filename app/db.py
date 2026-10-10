@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS batches (
     page_count INTEGER NOT NULL,
     pages_per_test INTEGER NOT NULL,
     page_map TEXT NOT NULL,                -- JSON: blank page index -> scan page offset in a test
-    checked INTEGER NOT NULL DEFAULT 0     -- the page order has been confirmed on the organize screen
+    checked INTEGER NOT NULL DEFAULT 0,    -- the page order has been confirmed on the organize screen
+    spare TEXT NOT NULL DEFAULT '[]'       -- JSON: pages past the last full test, in their order
 );
 CREATE TABLE IF NOT EXISTS submissions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,10 +193,14 @@ def migrate(conn: sqlite3.Connection) -> None:
     if "anonymous" not in columns:
         # An assignment graded before there was a choice was graded with names, so that stays the default.
         conn.execute("ALTER TABLE assignments ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 0")
-    if "checked" not in {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}:
+    batch_columns = {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}
+    if "checked" not in batch_columns:
         conn.execute("ALTER TABLE batches ADD COLUMN checked INTEGER NOT NULL DEFAULT 0")
         # Scans uploaded before there was a page order screen count as already checked.
         conn.execute("UPDATE batches SET checked = 1")
+    if "spare" not in batch_columns:
+        # Empty is right: spare_pages fills in every page no test holds, in scan order.
+        conn.execute("ALTER TABLE batches ADD COLUMN spare TEXT NOT NULL DEFAULT '[]'")
     missing = conn.execute(
         """SELECT id, first_page, page_count FROM submissions s
            WHERE NOT EXISTS (SELECT 1 FROM submission_pages p WHERE p.submission_id = s.id)"""
@@ -341,8 +346,30 @@ def batch_pages(conn: sqlite3.Connection, batch_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def spare_pages(conn: sqlite3.Connection, batch_id: int) -> list[dict]:
+    """The pages of a batch that no test holds, in the order they were left in.
+
+    Stored pages a test has since taken are dropped, and pages stored nowhere (a scan uploaded
+    before spares were kept, or a PDF just appended) follow in scan order.
+    """
+    b = conn.execute("SELECT page_count, spare FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    held = {p["scan_page"] for p in batch_pages(conn, batch_id)}
+    spare = []
+    for p in json.loads(b["spare"]):
+        if p["scan_page"] < b["page_count"] and p["scan_page"] not in held:
+            held.add(p["scan_page"])
+            spare.append(p)
+    spare += [{"scan_page": i, "upside_down": 0, "mirrored": 0} for i in range(b["page_count"]) if i not in held]
+    return spare
+
+
+def set_spare_pages(conn: sqlite3.Connection, batch_id: int, pages: list[tuple[int, int, int]]) -> None:
+    spare = [{"scan_page": page, "upside_down": up, "mirrored": mir} for page, up, mir in pages]
+    conn.execute("UPDATE batches SET spare = ? WHERE id = ?", (json.dumps(spare), batch_id))
+
+
 def set_batch_pages(conn: sqlite3.Connection, batch_id: int, flat: list[tuple[int, int, int]]) -> None:
-    """Deal a flat page list back out to the tests of a batch, in order."""
+    """Deal a flat page list back out to the tests of a batch, in order. What is left is spare."""
     subs = conn.execute(
         "SELECT id, page_count FROM submissions WHERE batch_id = ? ORDER BY first_page, id", (batch_id,)
     ).fetchall()
@@ -350,6 +377,7 @@ def set_batch_pages(conn: sqlite3.Connection, batch_id: int, flat: list[tuple[in
     for s in subs:
         set_pages(conn, s["id"], flat[at : at + s["page_count"]])
         at += s["page_count"]
+    set_spare_pages(conn, batch_id, flat[at:])
 
 
 def submissions(conn: sqlite3.Connection, assignment_id: int, roster_order: bool = False) -> list[dict]:

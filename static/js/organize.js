@@ -20,12 +20,25 @@ function render() {
       `${plural(b.annotations, 'comment is', 'comments are')} already placed on these tests. ` +
       'Moving a page now leaves them on the slot they were placed on.')
     : '');
-  if (!b.tests) {
-    $('#board').replaceChildren(h('p', { class: 'muted' }, 'This file has no full test in it.'));
+  if (!flat.length) {
+    $('#board').replaceChildren(h('p', { class: 'muted' }, 'This file has no pages in it.'));
     return;
   }
   $('#board').replaceChildren(h('div', { class: 'organize' },
-    labelColumn(), S.tests.map((t, i) => testColumn(t, i))));
+    labelColumn(), S.tests.map((t, i) => testColumn(t, i)), spareColumn()));
+}
+
+// The pages past the last full test. They belong to no test, but can be dragged into one.
+function spareColumn() {
+  const first = S.tests.length * slots();
+  if (first >= flat.length) return null;
+  const cells = [];
+  for (let i = first; i < flat.length; i++) cells.push(cell(i));
+  return h('div', { class: 'col spare' },
+    h('div', { class: 'head' },
+      h('strong', {}, 'Left over'),
+      h('div', { class: 'muted' }, 'Not part of any test')),
+    cells);
 }
 
 function labelColumn() {
@@ -102,7 +115,7 @@ async function apply(next) {
   render();
   try {
     S = await PUT(`/api/batches/${batchId}/pages`, { pages: flat });
-    flat = S.tests.flatMap((t) => t.pages);
+    flat = flatten(S);
     render();
   } catch (err) {
     await load();
@@ -123,7 +136,7 @@ function flip(i, field) {
 
 // Turn a whole row: all of it back the right way up if it is already flipped, otherwise all flipped.
 function flipRow(slot, field) {
-  const inRow = (k) => k % slots() === slot;
+  const inRow = (k) => k < S.tests.length * slots() && k % slots() === slot;
   const value = flat.some((p, k) => inRow(k) && !p[field]) ? 1 : 0;
   apply(flat.map((p, k) => (inRow(k) ? { ...p, [field]: value } : p)));
 }
@@ -142,9 +155,11 @@ $('#confirm').addEventListener('click', async () => {
 
 // ------------------------------------------------------------------ load
 
+const flatten = (state) => [...state.tests.flatMap((t) => t.pages), ...state.spare];
+
 async function load() {
   S = await GET(`/api/batches/${batchId}/pages`);
-  flat = S.tests.flatMap((t) => t.pages);
+  flat = flatten(S);
   header(assignmentCrumbs(S, 'Page order'));
   render();
 }

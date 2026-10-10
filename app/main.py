@@ -534,13 +534,20 @@ def delete_problem(problem_id: int):
 # ---------------------------------------------------------------- batches
 
 
-def add_submissions(conn: sqlite3.Connection, batch_id: int, page_count: int, pages_per_test: int) -> int:
-    """Create the tests that the scan now holds and that do not exist yet. Returns how many."""
-    ranges, _ = pdf.split_ranges(page_count, pages_per_test)
-    have = {r[0] for r in conn.execute("SELECT first_page FROM submissions WHERE batch_id = ?", (batch_id,))}
-    fresh = [r for r in ranges if r[0] not in have]
-    db.create_submissions(conn, batch_id, fresh)
-    return len(fresh)
+def add_submissions(conn: sqlite3.Connection, batch_id: int, pages_per_test: int) -> int:
+    """Cut new tests out of the spare pages, in their order, while a full test's worth is left.
+    Returns how many."""
+    spare = [(p["scan_page"], p["upside_down"], p["mirrored"]) for p in db.spare_pages(conn, batch_id)]
+    have = conn.execute("SELECT COUNT(*) FROM submissions WHERE batch_id = ?", (batch_id,)).fetchone()[0]
+    fresh = len(spare) // pages_per_test
+    for n in range(fresh):
+        cur = conn.execute(
+            "INSERT INTO submissions (batch_id, first_page, page_count) VALUES (?, ?, ?)",
+            (batch_id, (have + n) * pages_per_test, pages_per_test),
+        )
+        db.set_pages(conn, cur.lastrowid, spare[n * pages_per_test : (n + 1) * pages_per_test])
+    db.set_spare_pages(conn, batch_id, spare[fresh * pages_per_test :])
+    return fresh
 
 
 @app.post("/api/assignments/{assignment_id}/batches")
@@ -578,7 +585,7 @@ def upload_batch(assignment_id: int, file: UploadFile = File(...), pages_per_tes
                 json.dumps(pdf.default_page_map(a["blank_pages"], ppt)),
             ),
         )
-        add_submissions(conn, cur.lastrowid, count, ppt)
+        add_submissions(conn, cur.lastrowid, ppt)
         return assignment_detail(conn, assignment_id)
 
 
@@ -596,13 +603,11 @@ def continue_scan(assignment_id: int, scan: sqlite3.Row, file: UploadFile) -> di
     finally:
         incoming.unlink(missing_ok=True)
     with db.session() as conn:
-        added = add_submissions(conn, scan["id"], total, scan["pages_per_test"])
         names = f"{scan['filename']}, {file.filename or 'scan.pdf'}"
-        conn.execute(
+        conn.execute("UPDATE batches SET page_count = ?, filename = ? WHERE id = ?", (total, names, scan["id"]))
+        if add_submissions(conn, scan["id"], scan["pages_per_test"]):
             # New tests have never been looked at, so the order needs checking again.
-            "UPDATE batches SET page_count = ?, filename = ?, checked = ? WHERE id = ?",
-            (total, names, 0 if added else scan["checked"], scan["id"]),
-        )
+            conn.execute("UPDATE batches SET checked = 0 WHERE id = ?", (scan["id"],))
         return assignment_detail(conn, assignment_id)
 
 
@@ -619,6 +624,7 @@ def patch_batch(batch_id: int, body: BatchPatch):
             ranges, _ = pdf.split_ranges(b["page_count"], ppt)
             conn.execute("DELETE FROM submissions WHERE batch_id = ?", (batch_id,))
             db.create_submissions(conn, batch_id, ranges)
+            db.set_spare_pages(conn, batch_id, [])
             # Re-splitting puts the pages back in scan order, so the order needs checking again.
             conn.execute(
                 "UPDATE batches SET pages_per_test = ?, page_map = ?, checked = 0 WHERE id = ?",
@@ -678,6 +684,7 @@ def batch_state(conn: sqlite3.Connection, batch_id: int) -> dict:
             }
             for s in subs
         ],
+        "spare": db.spare_pages(conn, batch_id),
     }
 
 
@@ -689,10 +696,10 @@ def get_batch_pages(batch_id: int):
 
 @app.put("/api/batches/{batch_id}/pages")
 def put_batch_pages(batch_id: int, body: BatchPagesIn):
-    """Reorder and flip the pages of a batch. The pages themselves must stay the same ones."""
+    """Reorder and flip the pages of a batch, spare pages last. The pages themselves must stay the same ones."""
     with db.session() as conn:
         fetch(conn, "SELECT id FROM batches WHERE id = ?", (batch_id,))
-        current = db.batch_pages(conn, batch_id)
+        current = db.batch_pages(conn, batch_id) + db.spare_pages(conn, batch_id)
         if len(body.pages) != len(current):
             raise HTTPException(400, f"Expected {len(current)} pages, got {len(body.pages)}")
         if sorted(p.scan_page for p in body.pages) != sorted(p["scan_page"] for p in current):

@@ -307,7 +307,7 @@ function batchBlock(b) {
       h('label', {}, 'Pages per test ', ppt),
       h('span', {}, plural(b.tests, 'test', 'tests')),
       b.leftover ? h('span', { class: 'warning' },
-        `${plural(b.leftover, 'page', 'pages')} past the last full test: the next PDF you add carries on from there`) : null,
+        `${plural(b.leftover, 'page', 'pages')} past the last full test: drag them into a test on Page order, or the next PDF you add carries on from there`) : null,
       h('span', { class: 'spacer' }),
       h('button', { onclick: () => deleteBatch(b) }, 'Delete')),
     h('div', { class: 'row', style: 'margin-top: 6px' },

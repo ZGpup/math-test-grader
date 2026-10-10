@@ -65,6 +65,42 @@ def test_moving_a_page_shifts_the_rest_along(client, fixtures):
     assert [p["scan_page"] for p in flat(client, batch["id"])] == [14, *range(14)]
 
 
+def spare(client, batch_id: int) -> list[int]:
+    return [p["scan_page"] for p in client.get(f"/api/batches/{batch_id}/pages").json()["spare"]]
+
+
+def test_left_over_pages_can_be_moved_into_a_test(client, fixtures):
+    aid, batch = setup(client, fixtures, pages_per_test="4")
+    assert order(client, aid) == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+    assert spare(client, batch["id"]) == [12, 13, 14]
+
+    # Every page is sent back, the spare ones last.
+    pages = flat(client, batch["id"])
+    assert put_pages(client, batch["id"], pages).status_code == 400
+    pages += client.get(f"/api/batches/{batch['id']}/pages").json()["spare"]
+    # Page 14 belongs at the front of the first test; the last page of the last test drops out.
+    pages.insert(0, pages.pop(14))
+    pages[0]["upside_down"] = True
+    assert put_pages(client, batch["id"], pages).status_code == 200
+    assert order(client, aid) == [[14, 0, 1, 2], [3, 4, 5, 6], [7, 8, 9, 10]]
+    assert spare(client, batch["id"]) == [11, 12, 13]
+
+    # The next PDF carries on from the spare pages in the order they were left in.
+    upload(client, f"/api/assignments/{aid}/batches", fixtures["scans"])
+    assert order(client, aid)[3:5] == [[11, 12, 13, 15], [16, 17, 18, 19]]
+    assert order(client, aid)[0] == [14, 0, 1, 2]
+    assert spare(client, batch["id"]) == [28, 29]
+
+
+def test_spare_pages_keep_their_flips(client, fixtures):
+    _, batch = setup(client, fixtures, pages_per_test="4")
+    pages = flat(client, batch["id"]) + client.get(f"/api/batches/{batch['id']}/pages").json()["spare"]
+    pages[13]["mirrored"] = True
+    pages.append(pages.pop(12))
+    state = put_pages(client, batch["id"], pages).json()
+    assert [(p["scan_page"], p["mirrored"]) for p in state["spare"]] == [(13, 1), (14, 0), (12, 0)]
+
+
 def test_the_same_pages_must_be_kept(client, fixtures):
     _, batch = setup(client, fixtures)
     pages = flat(client, batch["id"])
