@@ -61,7 +61,9 @@ GRADER_DATA=~/Library/"Application Support"/MathTestGrader uv run grader
    every problem printed on it, with a label and points, and tick "Cover" on the page the student
    writes their name on. A page takes as many problems as it has on it, the cover page included —
    a quiz with a name at the top and two problems below it is one page that is all three — and a
-   test with no cover page at all is fine, its name being read off the first page.
+   test with no cover page at all is fine, its name being read off the first page. A problem too
+   long for its page is continued: on each later page it runs onto, tick it under "Continue a
+   problem", and it is graded with all of its pages stacked one under the other.
    Optionally upload an answer key: the test with the work filled in. Any page count and any
    layout will do — under its pages, each problem picks the key page its answers start on, which
    is the test's own page unless you say otherwise. So when a worked solution fills a page and

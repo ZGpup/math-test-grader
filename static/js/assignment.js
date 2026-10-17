@@ -7,11 +7,15 @@ let uploading = false;
 
 const MODE_LABELS = { identity: 'one-to-one', odd: 'odd scan pages', custom: 'custom' };
 
-// What a blank page holds, for the scan mapping table: the cover mark and every problem on it.
-// A page may be both, which is the quiz with the name on top and problems below.
+// What a blank page holds, for the scan mapping table: the cover mark and every problem on it,
+// those running on from an earlier page first. A page may be both, which is the quiz with the name
+// on top and problems below.
 function pageRole(p) {
-  return [p.cover ? 'Cover' : null, ...p.problems.map((pr) => pr.label)].filter(Boolean).join(', ');
+  return [p.cover ? 'Cover' : null, ...p.continued.map((pr) => `${pr.label} (cont.)`), ...p.problems.map((pr) => pr.label)]
+    .filter(Boolean).join(', ');
 }
+
+const holdsSomething = (p) => p.cover || p.problems.length > 0 || p.continued.length > 0;
 
 // ------------------------------------------------------------------ blank test
 
@@ -29,7 +33,8 @@ function renderPages() {
     : '';
   $('#pages-hint').textContent = A.blank_pages
     ? 'Tick “Cover” on the page the student writes their name on — it can hold problems as well, '
-      + 'and a test needs no cover page at all. Any page takes as many problems as it has on it.'
+      + 'and a test needs no cover page at all. Any page takes as many problems as it has on it, and '
+      + '“Continue a problem” carries one that runs over from an earlier page onto this one.'
     : '';
   renderTotals();
   $('#pages').replaceChildren(...A.pages.map(pageCard));
@@ -41,15 +46,75 @@ function pageCard(p) {
   const coverBox = h('input', {
     type: 'checkbox', checked: p.cover, onchange: (e) => setCover(p.index, e.target.checked),
   });
-  return h('div', { class: `page-card${p.cover ? ' cover' : ''}${p.problems.length ? '' : ' empty'}` },
+  const earlier = A.problems.filter((pr) => pr.page < p.index);
+  const picking = pagePicker === p.index;
+  const empty = !p.problems.length && !p.continued.length;
+  return h('div', { class: `page-card${p.cover ? ' cover' : ''}${empty ? ' empty' : ''}${picking ? ' picking' : ''}` },
     h('img', { src: pageUrl(A.blank_key, p.index, true), alt: '', onclick: () => showImage(pageUrl(A.blank_key, p.index)) }),
     h('div', { class: 'fields' },
       h('div', { class: 'head' },
         h('span', { class: 'muted' }, `p. ${p.index + 1}`),
         h('span', { class: 'spacer' }),
         h('label', { class: 'check', title: 'The page the student writes their name on' }, coverBox, 'Cover')),
+      p.continued.map((pr) => continuedRow(p, pr)),
       p.problems.map((pr, i) => problemRow(p, pr, i)),
-      h('button', { class: 'link add', onclick: () => addProblem(p.index) }, '+ Add problem')));
+      h('div', { class: 'adds' },
+        h('button', { class: 'link add', onclick: () => addProblem(p.index) }, '+ Add problem'),
+        earlier.length ? h('button', {
+          class: `link add${picking ? ' open' : ''}`,
+          title: 'A problem from an earlier page that runs onto this one',
+          onclick: (e) => {
+            e.stopPropagation(); // the card is redrawn, so the close-on-outside-click must not see it
+            pagePicker = picking ? null : p.index;
+            renderPages();
+          },
+        }, '+ Continue a problem', h('span', { class: 'caret' }, picking ? ' ▴' : ' ▾')) : null),
+      picking ? pageChoices(p, earlier) : null));
+}
+
+// A problem that started on an earlier page and runs onto this one. Its label and points are
+// changed where it starts; here it can only be taken off this page.
+function continuedRow(page, pr) {
+  return h('div', { class: 'prob cont', 'data-problem': String(pr.id) },
+    h('span', {}, h('span', { class: 'label' }, pr.label), h('span', { class: 'muted' }, ` continued from p. ${pr.page + 1}`)),
+    h('span', { class: 'tools' },
+      h('button', {
+        class: 'link', title: `Problem ${pr.label} does not run onto this page`,
+        onclick: () => setProblemPages(pr, pr.pages.filter((i) => i !== page.index)),
+      }, '×')));
+}
+
+// Every problem starting on an earlier page, ticked when it runs onto this one. Only earlier ones:
+// a problem is listed where it starts, so ticking never moves its start, and unticking undoes it.
+function pageChoices(p, earlier) {
+  return h('div', { class: 'choices', onclick: (e) => e.stopPropagation() }, earlier.map((pr) => {
+    const on = pr.pages.includes(p.index);
+    return h('label', { class: 'check' },
+      h('input', {
+        type: 'checkbox', checked: on,
+        onchange: (e) => setProblemPages(pr, e.target.checked
+          ? [...pr.pages, p.index]
+          : pr.pages.filter((i) => i !== p.index)),
+      }),
+      pr.label,
+      h('span', { class: 'muted' }, pageSpan(pr.pages)));
+  }));
+}
+
+// "p. 2", "p. 2–3", "p. 2, 5": the pages a problem is printed on.
+function pageSpan(pages) {
+  const contiguous = pages.every((v, i) => i === 0 || v === pages[i - 1] + 1);
+  if (pages.length === 1) return `p. ${pages[0] + 1}`;
+  if (contiguous) return `p. ${pages[0] + 1}–${pages[pages.length - 1] + 1}`;
+  return `p. ${pages.map((i) => i + 1).join(', ')}`;
+}
+
+async function setProblemPages(pr, pages) {
+  try {
+    A = await PATCH(`/api/problems/${pr.id}`, { pages });
+  } finally {
+    render();
+  }
 }
 
 function problemRow(page, pr, i) {
@@ -117,6 +182,9 @@ async function saveProblem(pr, labelInput, pointsInput) {
   // Update data without rebuilding the cards, so focus stays where the user tabbed to.
   // Everything else that names the problem is redrawn, since none of it holds the caret.
   A = await PATCH(`/api/problems/${pr.id}`, { label: labelInput.value.trim(), max_points: points });
+  for (const el of document.querySelectorAll(`.prob.cont[data-problem="${pr.id}"] .label`)) {
+    el.textContent = labelInput.value.trim();
+  }
   renderTotals();
   renderAnswerKey();
   renderBatches();
@@ -165,6 +233,8 @@ function renderAnswerKey() {
 
 // The key page whose problem list is open for picking, or null.
 let keyPicker = null;
+// The blank page whose list of earlier problems is open, or null.
+let pagePicker = null;
 
 // Where "follows the test" lands, which is the rule in app/pdf.py answer_key_page.
 function followsAt(p) {
@@ -206,7 +276,7 @@ function keyCard(index) {
 }
 
 function keyChoices(index) {
-  return h('div', { class: 'key-choices', onclick: (e) => e.stopPropagation() }, A.problems.map((p) => {
+  return h('div', { class: 'choices', onclick: (e) => e.stopPropagation() }, A.problems.map((p) => {
     const on = p.key_at === index;
     const stuck = on && p.key_page < 0;  // follows the test onto this very page
     const where = on
@@ -246,11 +316,16 @@ $('#key-reset').addEventListener('click', async () => {
   }
 });
 
-// A click anywhere outside the open list closes it.
+// A click anywhere outside an open list closes it.
 document.addEventListener('click', () => {
-  if (keyPicker === null) return;
-  keyPicker = null;
-  renderAnswerKey();
+  if (keyPicker !== null) {
+    keyPicker = null;
+    renderAnswerKey();
+  }
+  if (pagePicker !== null) {
+    pagePicker = null;
+    renderPages();
+  }
 });
 
 $('#key-file').addEventListener('change', async (e) => {
@@ -367,7 +442,7 @@ function batchBlock(b) {
 }
 
 function mappingTable(b) {
-  const pages = A.pages.filter((p) => p.cover || p.problems.length);
+  const pages = A.pages.filter(holdsSomething);
   const options = (current) => Array.from({ length: b.pages_per_test },
     (_, i) => h('option', { value: String(i), selected: current === i }, i + 1));
   return h('div', { class: 'map' }, h('table', { class: 'grid compact' },

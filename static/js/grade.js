@@ -4,7 +4,7 @@ const assignmentId = param('id');
 let G = null; // grading state: problems (with comments), submissions (roster order), annotations
 let pid = null; // current problem id
 let sidx = 0; // current submission index
-let page = 0; // page offset within the current submission
+let page = 0; // the page being looked at, as an offset within the current submission
 let editing = null; // id of the comment being edited
 let keyView = false; // the answer key column is open beside the student's page
 let keyScrolledFor = null; // the problem the key column was last scrolled to
@@ -15,10 +15,14 @@ const DED_HINT = 'Points taken off. A negative number gives points instead, for 
 const key = (sid, problemId) => `${sid}:${problemId}`;
 const problem = () => G.problems.find((p) => p.id === pid);
 const sub = () => G.submissions[sidx];
-const mappedPage = (s = sub(), p = problem()) => s.page_map[p.page];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const sheet = $('#sheet');
-const img = $('#page');
+const slotOf = (s, blankPage) => clamp(s.page_map[blankPage] || 0, 0, s.page_count - 1);
+// The page of a test a problem starts on, and every page of it the problem is printed on: where it
+// starts and each later page it runs onto, in page order, each once.
+const mappedPage = (s = sub(), p = problem()) => slotOf(s, p.page);
+const problemPages = (s = sub(), p = problem()) =>
+  [...new Set(p.pages.map((i) => slotOf(s, i)))].sort((a, b) => a - b);
+const viewer = $('#viewer');
 const keyViewer = $('#key-viewer');
 
 function indexComments() {
@@ -122,19 +126,100 @@ function render() {
   $('#prev-sub').disabled = sidx === 0;
   $('#next-sub').disabled = sidx === G.submissions.length - 1;
 
-  const src = pageSrc(s, page);
-  if (img.getAttribute('src') !== src) img.src = src;
-  img.className = flipClass(pageAt(s, page));
-  $('#page-label').textContent = `Page ${page + 1}/${s.page_count}`;
-  $('#prev-page').disabled = page === 0;
-  $('#next-page').disabled = page === s.page_count - 1;
-
+  renderSheets();
+  renderPageControls();
   renderKey();
   renderAnnotations();
   renderScore();
   renderComments();
   preload(p);
 }
+
+// The viewer holds every page of the problem, stacked, while the page being looked at is one of
+// them, so a problem running over two pages is read and marked in one place. A look at any other
+// page of the test shows that page on its own.
+function shownPages() {
+  const own = problemPages();
+  return own.includes(page) ? own : [page];
+}
+
+const sheets = () => [...viewer.children];
+
+// The sheets are kept and their images swapped, rather than rebuilt, so a page never blinks.
+function renderSheets() {
+  const s = sub();
+  const shown = shownPages();
+  const have = sheets();
+  while (have.length > shown.length) have.pop().remove();
+  while (have.length < shown.length) {
+    const el = h('div', { class: 'sheet' }, h('img', { alt: '', draggable: 'false' }));
+    viewer.append(el);
+    have.push(el);
+  }
+  shown.forEach((offset, i) => {
+    const im = have[i].querySelector('img');
+    const src = pageSrc(s, offset);
+    have[i].dataset.page = String(offset);
+    if (im.getAttribute('src') !== src) im.src = src;
+    im.className = flipClass(pageAt(s, offset));
+  });
+}
+
+function renderPageControls() {
+  const s = sub();
+  $('#page-label').textContent = `Page ${page + 1}/${s.page_count}`;
+  $('#prev-page').disabled = page === 0;
+  $('#next-page').disabled = page === s.page_count - 1;
+}
+
+// Prev and Next page step through the test one page at a time. A step onto another page of the
+// problem scrolls the stack to it; a step off the problem's pages shows that page alone.
+function stepPage(delta) {
+  const before = shownPages().length;
+  page = clamp(page + delta, 0, sub().page_count - 1);
+  render();
+  const shown = shownPages();
+  if (before > 1 || shown.length > 1) scrollToSheet(sheets()[shown.indexOf(page)]);
+}
+
+// A page whose image has not arrived yet has no height, so the scroll is made again once every
+// image of the stack is in, unless the page being looked at has changed since.
+function scrollToSheet(el) {
+  if (!el) return;
+  el.scrollIntoView({ block: 'start' });
+  const waiting = sheets().map((x) => x.querySelector('img')).filter((im) => !im.complete);
+  if (!waiting.length) return;
+  const at = page;
+  Promise.all(waiting.map((im) => im.decode().catch(() => {}))).then(() => {
+    if (page === at && el.isConnected) el.scrollIntoView({ block: 'start' });
+  });
+}
+
+// While the pages are stacked, the page being looked at is the one filling most of the viewer, so
+// the page label and Prev/Next page follow a scroll by hand, and a new test opening on the same
+// spot. The page already being looked at wins a tie, which keeps a step to the last page from
+// being undone when it can't scroll to the top.
+function followScroll() {
+  const all = sheets();
+  if (all.length < 2) return;
+  const v = viewer.getBoundingClientRect();
+  let best = page;
+  let most = -Infinity;
+  for (const el of all) {
+    const r = el.getBoundingClientRect();
+    const seen = Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top);
+    const offset = Number(el.dataset.page);
+    if (seen > most || (seen === most && offset === page)) {
+      most = seen;
+      best = offset;
+    }
+  }
+  if (best === page) return;
+  page = best;
+  renderPageControls();
+}
+
+viewer.addEventListener('scroll', followScroll);
 
 function renderTabs() {
   const n = G.submissions.length;
@@ -168,12 +253,15 @@ function annContent(c) {
 }
 
 function renderAnnotations() {
-  for (const el of sheet.querySelectorAll('.ann')) el.remove();
   const s = sub();
-  for (const a of G.annotations) {
-    if (a.submission_id !== s.id || a.page !== page) continue;
-    const c = comments.get(a.comment_id);
-    if (c) sheet.append(annBox(a, c));
+  for (const el of sheets()) {
+    for (const box of el.querySelectorAll('.ann')) box.remove();
+    const offset = Number(el.dataset.page);
+    for (const a of G.annotations) {
+      if (a.submission_id !== s.id || a.page !== offset) continue;
+      const c = comments.get(a.comment_id);
+      if (c) el.append(annBox(a, c));
+    }
   }
 }
 
@@ -198,7 +286,7 @@ function annBox(a, c) {
   // Double-click edits it in place, in the same box a double-click on the page writes one in.
   box.addEventListener('dblclick', (e) => {
     e.stopPropagation();
-    openSpot(a.x, a.y, c);
+    openSpot(box.closest('.sheet'), a.x, a.y, c);
   });
   return box;
 }
@@ -287,37 +375,38 @@ function editRow(c) {
 function preload(p) {
   for (const j of [sidx + 1, sidx - 1]) {
     const s = G.submissions[j];
-    if (s) new Image().src = pageSrc(s, mappedPage(s, p));
+    if (s) for (const offset of problemPages(s, p)) new Image().src = pageSrc(s, offset);
   }
 }
 
 // ------------------------------------------------------------------ placing comments
 
-function imageRect() {
-  return img.getBoundingClientRect();
+// The page image of the sheet an element sits on.
+function imageRect(el) {
+  return el.closest('.sheet').querySelector('img').getBoundingClientRect();
 }
 
-// Size of a comment box as fractions of the page.
-function measure(c) {
-  const rect = imageRect();
+// Size of a comment box as fractions of the page it goes on.
+function measure(c, el) {
+  const rect = imageRect(el);
   if (!rect.width || !rect.height) return { w: 0.3, h: 0.04 };
   const box = annContent(c);
   box.style.visibility = 'hidden';
   box.style.left = '0';
   box.style.top = '0';
-  sheet.append(box);
+  el.append(box);
   const size = { w: box.offsetWidth / rect.width, h: box.offsetHeight / rect.height };
   box.remove();
   return size;
 }
 
-// A comment lands at (x, y) with its box kept inside the page.
-async function placeAnnotation(c, x, y) {
+// A comment lands at (x, y) on the page of that sheet, with its box kept inside the page.
+async function placeAnnotation(c, el, x, y) {
   const s = sub();
-  const size = measure(c);
+  const size = measure(c, el);
   const a = await POST(`/api/submissions/${s.id}/annotations`, {
     comment_id: c.id,
-    page,
+    page: Number(el.dataset.page),
     x: clamp(x, 0, Math.max(0, 1 - size.w)),
     y: clamp(y, 0, Math.max(0, 1 - size.h)),
   });
@@ -334,7 +423,7 @@ async function removeAnnotation(a) {
 function startMove(e, box, a) {
   if (e.button !== 0) return;
   e.preventDefault();
-  const rect = imageRect();
+  const rect = imageRect(box);
   const startX = e.clientX;
   const startY = e.clientY;
   const maxX = Math.max(0, 1 - box.offsetWidth / rect.width);
@@ -366,22 +455,27 @@ function startMove(e, box, a) {
   box.addEventListener('pointercancel', onUp);
 }
 
-sheet.addEventListener('dragover', (e) => {
+// A comment is dropped on whichever page of the stack is under it.
+const clearDropTarget = () => { for (const el of sheets()) el.classList.remove('drop-target'); };
+viewer.addEventListener('dragover', (e) => {
   if (!e.dataTransfer.types.includes('application/x-comment')) return;
+  const target = e.target.closest('.sheet');
+  for (const el of sheets()) el.classList.toggle('drop-target', el === target);
+  if (!target) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
-  sheet.classList.add('drop-target');
 });
-sheet.addEventListener('dragleave', (e) => {
-  if (!sheet.contains(e.relatedTarget)) sheet.classList.remove('drop-target');
+viewer.addEventListener('dragleave', (e) => {
+  if (!viewer.contains(e.relatedTarget)) clearDropTarget();
 });
-sheet.addEventListener('drop', (e) => {
-  sheet.classList.remove('drop-target');
+viewer.addEventListener('drop', (e) => {
+  clearDropTarget();
+  const target = e.target.closest('.sheet');
   const c = comments.get(parseInt(e.dataTransfer.getData('application/x-comment'), 10));
-  if (!c || c.problem_id !== pid) return;
+  if (!target || !c || c.problem_id !== pid) return;
   e.preventDefault();
-  const rect = imageRect();
-  placeAnnotation(c, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+  const rect = imageRect(target);
+  placeAnnotation(c, target, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
 });
 
 // ------------------------------------------------------------------ writing on the page
@@ -399,7 +493,7 @@ function closeSpot() {
 // With a comment, the box edits that placed comment where it sits instead of writing a new one.
 // The text and points belong to the comment, so the change shows on every test that uses it,
 // exactly as the sidebar's Edit does; the box says so when there is more than this one.
-function openSpot(x, y, edit = null) {
+function openSpot(el, x, y, edit = null) {
   closeSpot();
   const preview = h('div', { class: 'preview' });
   const text = commentBox(edit ? edit.text : '', preview, 'Comment here');
@@ -432,44 +526,54 @@ function openSpot(x, y, edit = null) {
     p.comments.push(c);
     indexComments();
     closeSpot();
-    await placeAnnotation(c, x, y);
+    await placeAnnotation(c, el, x, y);
   });
   form.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSpot(); });
   // The box sits on the page, so the page's own handlers must leave it alone.
   form.addEventListener('pointerdown', (e) => e.stopPropagation());
   form.addEventListener('dblclick', (e) => e.stopPropagation());
-  sheet.append(form);
-  const rect = imageRect();
+  el.append(form);
+  const rect = imageRect(el);
   form.style.left = `${clamp(x, 0, Math.max(0, 1 - form.offsetWidth / rect.width)) * 100}%`;
   form.style.top = `${clamp(y, 0, Math.max(0, 1 - form.offsetHeight / rect.height)) * 100}%`;
   spot = form;
   text.focus();
 }
 
-sheet.addEventListener('dblclick', (e) => {
-  if (e.target.closest('.ann, .spot-form')) return;
-  const rect = imageRect();
+viewer.addEventListener('dblclick', (e) => {
+  const target = e.target.closest('.sheet');
+  if (!target || e.target.closest('.ann, .spot-form')) return;
+  const rect = imageRect(target);
   if (!rect.width || !rect.height) return;
-  openSpot(clamp((e.clientX - rect.left) / rect.width, 0, 1), clamp((e.clientY - rect.top) / rect.height, 0, 1));
+  openSpot(target, clamp((e.clientX - rect.left) / rect.width, 0, 1), clamp((e.clientY - rect.top) / rect.height, 0, 1));
 });
 
 // ------------------------------------------------------------------ zoom
 
-// A two-finger pinch zooms the student's page about the point under the fingers. The sheet is
-// made wider rather than scaled, so comment boxes grow with it and every rect-based placement
+// A two-finger pinch zooms the student's pages about the point under the fingers. The sheets are
+// made wider rather than scaled, so comment boxes grow with them and every rect-based placement
 // above stays exact. The zoom is kept across students and pages: the same spot on the next test.
-const viewer = $('#viewer');
 let zoom = 1;
 let gesturing = false; // WebKit sends its own gesture events; ignore its ctrl+wheel while they run
 
+// The sheet at that height, or the first one: the point on it stays under the fingers.
+function sheetAt(clientY) {
+  const all = sheets();
+  return all.find((el) => {
+    const r = el.getBoundingClientRect();
+    return clientY >= r.top && clientY <= r.bottom;
+  }) || all[0];
+}
+
 function zoomTo(z, clientX, clientY) {
   z = clamp(z, 0.5, 5);
-  if (z === zoom) return;
+  const sheet = sheetAt(clientY);
+  if (z === zoom || !sheet) return;
   const before = sheet.getBoundingClientRect();
   const fx = (clientX - before.left) / before.width;
   const fy = (clientY - before.top) / before.height;
   zoom = z;
-  sheet.style.setProperty('--zoom', z);
+  viewer.style.setProperty('--zoom', z);
   const after = sheet.getBoundingClientRect();
   viewer.scrollLeft += after.left + fx * after.width - clientX;
   viewer.scrollTop += after.top + fy * after.height - clientY;
@@ -554,6 +658,7 @@ function go(i) {
   page = mappedPage();
   editing = null;
   render();
+  followScroll();
 }
 
 function selectProblem(id) {
@@ -602,8 +707,8 @@ $('#graded-state').addEventListener('click', async () => {
 });
 $('#prev-sub').addEventListener('click', () => go(sidx - 1));
 $('#next-sub').addEventListener('click', () => go(sidx + 1));
-$('#prev-page').addEventListener('click', () => { page = Math.max(0, page - 1); render(); });
-$('#next-page').addEventListener('click', () => { page = Math.min(sub().page_count - 1, page + 1); render(); });
+$('#prev-page').addEventListener('click', () => stepPage(-1));
+$('#next-page').addEventListener('click', () => stepPage(1));
 $('#answer-key').addEventListener('click', toggleKey);
 
 document.addEventListener('keydown', (e) => {

@@ -35,11 +35,12 @@ CREATE TABLE IF NOT EXISTS assignments (
 CREATE TABLE IF NOT EXISTS problems (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
-    page INTEGER NOT NULL,                 -- 0-based blank page index; a page holds any number
+    page INTEGER NOT NULL,                 -- 0-based blank page it starts on; a page holds any number
     label TEXT NOT NULL,
     max_points REAL NOT NULL,
     position INTEGER NOT NULL DEFAULT 0,   -- order within that page
-    key_page INTEGER NOT NULL DEFAULT -1   -- answer key page; -1 follows the page in the test
+    key_page INTEGER NOT NULL DEFAULT -1,  -- answer key page; -1 follows the page in the test
+    more_pages TEXT NOT NULL DEFAULT '[]'  -- JSON: later blank pages it runs onto, ascending
 );
 CREATE TABLE IF NOT EXISTS batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -176,10 +177,14 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.executescript(PROBLEMS_REBUILD)
         conn.execute("PRAGMA foreign_keys = ON")
-    elif "key_page" not in problem_columns:
+        problem_columns = {r["name"] for r in conn.execute("PRAGMA table_info(problems)")}
+    if "key_page" not in problem_columns:
         # A problem written before the answer key could be mapped follows the test, which is how
         # its key was read until now.
         conn.execute("ALTER TABLE problems ADD COLUMN key_page INTEGER NOT NULL DEFAULT -1")
+    if "more_pages" not in problem_columns:
+        # Until a problem could run over several pages, every one sat on its single page.
+        conn.execute("ALTER TABLE problems ADD COLUMN more_pages TEXT NOT NULL DEFAULT '[]'")
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(assignments)")}
     if "answer_key" not in columns:
         conn.execute("ALTER TABLE assignments ADD COLUMN answer_key TEXT")
@@ -421,13 +426,22 @@ def assign_student(conn: sqlite3.Connection, submission_id: int, student_id: int
 
 
 def problems(conn: sqlite3.Connection, assignment_id: int) -> list[dict]:
-    """Every problem of an assignment, page by page and in the order they sit on their page."""
+    """Every problem of an assignment, page by page and in the order they sit on their page.
+
+    `page` is the page a problem starts on, which is what orders it; `pages` is every page it is
+    printed on, that one first and then the later pages it runs onto.
+    """
     rows = conn.execute(
-        """SELECT id, page, label, max_points, position, key_page FROM problems
+        """SELECT id, page, label, max_points, position, key_page, more_pages FROM problems
            WHERE assignment_id = ? ORDER BY page, position, id""",
         (assignment_id,),
     )
-    return [dict(r) for r in rows]
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["pages"] = [d["page"], *json.loads(d.pop("more_pages"))]
+        result.append(d)
+    return result
 
 
 def problem_score(max_points: float, deductions: list[float]) -> float:

@@ -148,7 +148,13 @@ form.inline { display: flex; gap: 8px; margin-top: 10px; }
 .page-card .prob input { width: 100%; padding: 1px 4px; }
 .page-card .prob .tools { display: flex; }
 .page-card .prob .tools button { padding: 0 3px; }
+/* A problem running on from an earlier page: named here, changed where it starts. */
+.page-card .prob.cont { grid-template-columns: minmax(0, 1fr) auto; min-height: 22px; }
+.page-card .adds { display: flex; flex-wrap: wrap; gap: 0 10px; }
 .page-card .add { text-align: left; justify-self: start; }
+.page-card .add.open, .page-card .add:hover .caret { color: var(--accent); }
+.page-card .add .caret { color: var(--muted); }
+.page-card.picking { border-color: var(--accent); }
 
 /* Which problems open on each answer key page: the list under the page is the control. */
 #key-reset { color: var(--accent); }
@@ -157,10 +163,11 @@ form.inline { display: flex; gap: 8px; margin-top: 10px; }
 .key-card .key-problems:hover, .key-card .key-problems.open { color: var(--accent); }
 .key-card .key-problems .caret { color: var(--muted); }
 .key-card.picking { border-color: var(--accent); }
-.key-choices { display: grid; gap: 2px; border-top: 1px solid var(--border); padding-top: 4px; }
-.key-choices .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.key-choices .check .muted { margin-left: auto; font-size: 12px; }
-.key-choices .check.stuck { cursor: default; }
+/* A ticked list of problems opened under a page: the answer key's, and the blank test's continuations. */
+.choices { display: grid; gap: 2px; border-top: 1px solid var(--border); padding-top: 4px; }
+.choices .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.choices .check .muted { margin-left: auto; font-size: 12px; }
+.choices .check.stuck { cursor: default; }
 
 .batch { border: 1px solid var(--border); padding: 8px 10px; margin-top: 10px; }
 .batch details { margin-top: 6px; }
@@ -201,9 +208,11 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
   user-select: none;
 }
 .sheet img { display: block; width: 100%; -webkit-user-drag: none; }
-/* Pinch zoom on the grading page widens the sheet itself rather than scaling it, so annotation
+/* Pinch zoom on the grading page widens the sheets themselves rather than scaling them, so annotation
    sizes (container units) and positions (percentages) follow and placing a comment stays exact. */
-#sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
+#viewer .sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
+/* A problem running over several pages has them all stacked here, in page order. */
+#viewer .sheet + .sheet { margin-top: 14px; }
 .sheet.drop-target { outline: 2px solid var(--accent); }
 
 /* The answer key is a column of its own beside the student's work, holding every key page and

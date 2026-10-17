@@ -126,6 +126,90 @@ def test_deleting_a_problem_takes_its_comments(client, assignment):
     assert [c["points"] for c in client.get(f"/api/assignments/{aid}/results").json()["rows"][0]["cells"]] == [9, 10, 10]
 
 
+# ---------------------------------------------------------------- one problem over several pages
+
+
+def continued(detail: dict) -> list[str]:
+    """Which problems run onto each blank page from an earlier one, page by page."""
+    return [", ".join(pr["label"] for pr in p["continued"]) or "-" for p in detail["pages"]]
+
+
+def test_a_problem_runs_onto_a_second_page(client, fixtures):
+    aid = setup(client, fixtures)
+    p1 = client.get(f"/api/assignments/{aid}").json()["problems"][0]
+    assert p1["pages"] == [1], "a problem starts out on its one page"
+
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"pages": [1, 2]}).json()
+    assert detail["problems"][0]["pages"] == [1, 2]
+    assert detail["problems"][0]["page"] == 1, "it starts where it did"
+    assert roles(detail) == ["Cover", "1", "2", "3", "4"], "listed where it starts"
+    assert continued(detail) == ["-", "-", "1", "-", "-"], "and as continued on the page after"
+    assert labels(detail) == ["1", "2", "3", "4"], "the order is still by where problems start"
+    assert detail["total_points"] == 40, "one problem, counted once"
+
+    # The organize screen names it on both slots, the second as the rest of it.
+    detail = upload(client, f"/api/assignments/{aid}/batches", fixtures["scans"])
+    state = client.get(f"/api/batches/{detail['batches'][0]['id']}/pages").json()
+    assert state["slots"] == ["Cover", "Problem 1", "Problem 1 (cont.), Problem 2", "Problem 3", "Problem 4"]
+
+    # Comments placed on either page count toward it.
+    subs = client.get(f"/api/assignments/{aid}/submissions").json()
+    client.put(f"/api/submissions/{subs['submissions'][0]['id']}/student", json={"student_id": subs["students"][0]["id"]})
+    grading = client.get(f"/api/assignments/{aid}/grading").json()
+    assert grading["problems"][0]["pages"] == [1, 2]
+    sid = grading["submissions"][0]["id"]
+    place(client, sid, add_comment(client, p1["id"], "Sign error", 2), page=1)
+    place(client, sid, add_comment(client, p1["id"], "Units", 1), page=2)
+    cells = client.get(f"/api/assignments/{aid}/results").json()["rows"][0]["cells"]
+    assert [c["points"] for c in cells] == [7, 10, 10, 10]
+
+    # And it can be taken back off the second page.
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"pages": [1]}).json()
+    assert detail["problems"][0]["pages"] == [1]
+    assert continued(detail) == ["-"] * 5
+
+
+def test_a_problem_can_continue_on_a_page_further_on(client, fixtures):
+    """Work finished on a spare page at the back, with other problems in between."""
+    aid = setup(client, fixtures)
+    p1 = client.get(f"/api/assignments/{aid}").json()["problems"][0]
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"pages": [4, 1, 2, 2]}).json()
+    assert detail["problems"][0]["pages"] == [1, 2, 4], "in page order, each once"
+    assert continued(detail) == ["-", "-", "1", "-", "1"]
+
+
+def test_starting_a_problem_on_another_page_moves_it_there(client, fixtures):
+    aid = setup(client, fixtures)
+    p1 = client.get(f"/api/assignments/{aid}").json()["problems"][0]
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"pages": [2, 3]}).json()
+    assert roles(detail) == ["Cover", "-", "2, 1", "3", "4"], "it joins the end of its new first page"
+    assert continued(detail) == ["-", "-", "-", "1", "-"]
+    assert labels(detail) == ["2", "1", "3", "4"]
+
+    # Moved by its page, it keeps the later pages it still runs onto.
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"page": 1}).json()
+    assert detail["problems"][0]["pages"] == [1, 3]
+    detail = client.patch(f"/api/problems/{p1['id']}", json={"page": 3}).json()
+    assert next(p["pages"] for p in detail["problems"] if p["id"] == p1["id"]) == [3]
+
+
+def test_a_problem_needs_a_page_and_only_real_ones(client, fixtures):
+    aid = setup(client, fixtures)
+    pid = client.get(f"/api/assignments/{aid}").json()["problems"][0]["id"]
+    assert client.patch(f"/api/problems/{pid}", json={"pages": []}).status_code == 422
+    assert client.patch(f"/api/problems/{pid}", json={"pages": [1, 5]}).status_code == 404
+    assert client.patch(f"/api/problems/{pid}", json={"pages": [-1, 1]}).status_code == 404
+    assert client.get(f"/api/assignments/{aid}").json()["problems"][0]["pages"] == [1], "unchanged"
+
+
+def test_renaming_a_problem_keeps_its_pages(client, fixtures):
+    aid = setup(client, fixtures)
+    pid = client.get(f"/api/assignments/{aid}").json()["problems"][0]["id"]
+    client.patch(f"/api/problems/{pid}", json={"pages": [1, 2]})
+    detail = client.patch(f"/api/problems/{pid}", json={"label": "1a", "max_points": 4}).json()
+    assert (detail["problems"][0]["label"], detail["problems"][0]["pages"]) == ("1a", [1, 2])
+
+
 # ---------------------------------------------------------------- no cover page
 
 
@@ -221,3 +305,33 @@ def test_a_database_from_before_the_key_could_be_mapped(client, assignment):
     assert [p["id"] for p in detail["problems"]][0] == p1
     assert [p["key_page"] for p in detail["problems"]] == [-1, -1, -1, -1], "following the test, as before"
     assert client.get(f"/api/assignments/{aid}/results").json()["rows"][0]["cells"][0]["points"] == 8
+
+
+def test_a_database_from_before_a_problem_could_run_over_pages(client, assignment):
+    """Every problem there sat on its one page, which is what the added column says."""
+    aid = assignment["id"]
+    p1 = assignment["problems"][0]["id"]
+    s1 = assignment["submissions"][0]["id"]
+    place(client, s1, add_comment(client, p1, "Sign error", 2))
+    with db.session() as conn:
+        conn.execute("ALTER TABLE problems DROP COLUMN more_pages")
+    db._initialized.clear()  # so the next connection migrates again
+
+    detail = client.get(f"/api/assignments/{aid}").json()
+    assert [p["pages"] for p in detail["problems"]] == [[1], [2], [3], [4]]
+    assert client.get(f"/api/assignments/{aid}/results").json()["rows"][0]["cells"][0]["points"] == 8
+    detail = client.patch(f"/api/problems/{p1}", json={"pages": [1, 2]}).json()
+    assert detail["problems"][0]["pages"] == [1, 2]
+
+
+def test_the_oldest_database_gains_every_column(client, assignment):
+    """Rebuilt for the one-problem-per-page rule, it still gets the columns added after it."""
+    aid = assignment["id"]
+    with db.session() as conn:
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.executescript(OLD_PROBLEMS)
+    db._initialized.clear()
+
+    detail = client.get(f"/api/assignments/{aid}").json()
+    assert [(p["key_page"], p["pages"]) for p in detail["problems"]] == [(-1, [1]), (-1, [2]), (-1, [3]), (-1, [4])]

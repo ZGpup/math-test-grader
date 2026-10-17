@@ -114,11 +114,21 @@ def assignment_detail(conn: sqlite3.Connection, assignment_id: int) -> dict:
     probs = with_key_page(db.problems(conn, assignment_id), a)
     # A page carries any number of problems, and the cover page may carry them too: a quiz with the
     # name on top and two problems below it is one page that is the cover and holds both problems.
+    # A problem too long for one page is listed under the page it starts on, and as continued under
+    # each later page it runs onto.
     by_page: dict[int, list[dict]] = {}
+    continued: dict[int, list[dict]] = {}
     for p in probs:
         by_page.setdefault(p["page"], []).append(p)
+        for more in p["pages"][1:]:
+            continued.setdefault(more, []).append(p)
     pages = [
-        {"index": i, "cover": i == a["cover_page"], "problems": by_page.get(i, [])}
+        {
+            "index": i,
+            "cover": i == a["cover_page"],
+            "problems": by_page.get(i, []),
+            "continued": continued.get(i, []),
+        }
         for i in range(a["blank_pages"])
     ]
     batches = conn.execute("SELECT * FROM batches WHERE assignment_id = ? ORDER BY id", (assignment_id,)).fetchall()
@@ -220,6 +230,7 @@ class ProblemIn(BaseModel):
 
 class ProblemPatch(BaseModel):
     page: int | None = Field(None, ge=0)
+    pages: list[int] | None = Field(None, min_length=1)  # every page it is on; the first is where it starts
     position: int | None = Field(None, ge=0)
     label: str | None = None
     max_points: float | None = Field(None, ge=0)
@@ -497,19 +508,28 @@ def add_problem(assignment_id: int, body: ProblemIn):
 
 @app.patch("/api/problems/{problem_id}")
 def update_problem(problem_id: int, body: ProblemPatch):
-    """Rename a problem, change its points, move it to another page or place on its page, or say
-    which answer key page its answers are on."""
+    """Rename a problem, change its points, move it to another page or place on its page, say which
+    pages it runs over, or say which answer key page its answers are on."""
     with db.session() as conn:
         p = fetch(conn, "SELECT * FROM problems WHERE id = ?", (problem_id,))
         a = assignment_row(conn, p["assignment_id"])
-        page = p["page"] if body.page is None else body.page
-        if page >= a["blank_pages"]:
+        more = json.loads(p["more_pages"])
+        if body.pages is not None:
+            pages = sorted(set(body.pages))
+        elif body.page is not None:
+            # Moved, it keeps running onto the later pages it ran onto that still come after it.
+            pages = [body.page, *(m for m in more if m > body.page)]
+        else:
+            pages = [p["page"], *more]
+        if not all(0 <= i < a["blank_pages"] for i in pages):
             raise HTTPException(404, "No such page")
+        page = pages[0]
         check_key_page(a, body.key_page)
         conn.execute(
-            "UPDATE problems SET page = ?, label = ?, max_points = ?, key_page = ? WHERE id = ?",
+            "UPDATE problems SET page = ?, more_pages = ?, label = ?, max_points = ?, key_page = ? WHERE id = ?",
             (
                 page,
+                json.dumps(pages[1:]),
                 (body.label or "").strip() or p["label"],
                 p["max_points"] if body.max_points is None else body.max_points,
                 p["key_page"] if body.key_page is None else body.key_page,
@@ -658,6 +678,8 @@ def slot_labels(conn: sqlite3.Connection, a: sqlite3.Row, b: sqlite3.Row) -> lis
     by_page: dict[int, list[str]] = {}
     for p in db.problems(conn, a["id"]):
         by_page.setdefault(p["page"], []).append(f"Problem {p['label']}")
+        for more in p["pages"][1:]:
+            by_page.setdefault(more, []).append(f"Problem {p['label']} (cont.)")
     for blank_page, offset in enumerate(json.loads(b["page_map"])):
         if not 0 <= offset < b["pages_per_test"]:
             continue
