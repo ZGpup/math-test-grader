@@ -8,6 +8,8 @@ let page = 0; // the page being looked at, as an offset within the current submi
 let editing = null; // id of the comment being edited
 let keyView = false; // the answer key column is open beside the student's page
 let keyScrolledFor = null; // the problem the key column was last scrolled to
+let usesOpen = null; // id of the comment whose list of uses is open
+let back = null; // the test a visit to a comment's uses left, { sidx, page }, for Back
 let comments = new Map(); // comment id -> comment
 const graded = new Set(); // "submissionId:problemId"
 
@@ -27,10 +29,6 @@ const keyViewer = $('#key-viewer');
 
 function indexComments() {
   comments = new Map(G.problems.flatMap((p) => p.comments.map((c) => [c.id, c])));
-}
-
-function appliedComments(s) {
-  return new Set(G.annotations.filter((a) => a.submission_id === s.id).map((a) => a.comment_id));
 }
 
 // Same rule as app/db.py score_table: each placement of a comment deducts.
@@ -109,9 +107,10 @@ function renderKey() {
 
 // Anonymous grading sends no names, and the tests come in scan order, so a test is known by its
 // place in that order. An unmatched test still says so: its grade would have nowhere to go.
-function studentLabel() {
-  if (!G.anonymous) return studentName(sub()) || 'Unmatched';
-  return `Test ${sidx + 1}${sub().student_id ? '' : ' (unmatched)'}`;
+function studentLabel(i = sidx) {
+  const s = G.submissions[i];
+  if (!G.anonymous) return studentName(s) || 'Unmatched';
+  return `Test ${i + 1}${s.student_id ? '' : ' (unmatched)'}`;
 }
 
 function render() {
@@ -125,6 +124,9 @@ function render() {
   $('#position').textContent = `${sidx + 1}/${G.submissions.length}`;
   $('#prev-sub').disabled = sidx === 0;
   $('#next-sub').disabled = sidx === G.submissions.length - 1;
+  if (back && back.sidx === sidx) back = null; // got back there, by Back or any other way
+  $('#back').hidden = !back;
+  if (back) $('#back').textContent = `← Back to ${studentLabel(back.sidx)}`;
 
   renderSheets();
   renderPageControls();
@@ -179,19 +181,20 @@ function stepPage(delta) {
   page = clamp(page + delta, 0, sub().page_count - 1);
   render();
   const shown = shownPages();
-  if (before > 1 || shown.length > 1) scrollToSheet(sheets()[shown.indexOf(page)]);
+  if (before > 1 || shown.length > 1) bringIntoView(sheets()[shown.indexOf(page)]);
 }
 
-// A page whose image has not arrived yet has no height, so the scroll is made again once every
-// image of the stack is in, unless the page being looked at has changed since.
-function scrollToSheet(el) {
+// Scrolls a sheet, or a comment box on one, into the viewer. A page whose image has not arrived yet
+// has no height, so the scroll is made again once every image of the stack is in, unless the page
+// being looked at has changed since.
+function bringIntoView(el, block = 'start') {
   if (!el) return;
-  el.scrollIntoView({ block: 'start' });
+  el.scrollIntoView({ block });
   const waiting = sheets().map((x) => x.querySelector('img')).filter((im) => !im.complete);
   if (!waiting.length) return;
   const at = page;
   Promise.all(waiting.map((im) => im.decode().catch(() => {}))).then(() => {
-    if (page === at && el.isConnected) el.scrollIntoView({ block: 'start' });
+    if (page === at && el.isConnected) el.scrollIntoView({ block });
   });
 }
 
@@ -267,6 +270,7 @@ function renderAnnotations() {
 
 function annBox(a, c) {
   const box = annContent(c);
+  box.dataset.id = String(a.id);
   box.style.left = `${a.x * 100}%`;
   box.style.top = `${a.y * 100}%`;
   if (c.problem_id !== pid) {
@@ -293,24 +297,81 @@ function annBox(a, c) {
 
 function renderComments() {
   const p = problem();
-  const applied = appliedComments(sub());
-  $('#comments').replaceChildren(...p.comments.map((c) =>
-    (editing === c.id ? editRow(c) : commentRow(c, applied.has(c.id)))));
+  const s = sub();
+  const placedOn = new Map(); // comment id -> ids of the tests it is placed on
+  for (const a of G.annotations) {
+    if (!placedOn.has(a.comment_id)) placedOn.set(a.comment_id, new Set());
+    placedOn.get(a.comment_id).add(a.submission_id);
+  }
+  $('#comments').replaceChildren(...p.comments.map((c) => {
+    if (editing === c.id) return editRow(c);
+    const tests = placedOn.get(c.id) || new Set();
+    return commentRow(c, tests.has(s.id), tests.size > (tests.has(s.id) ? 1 : 0));
+  }));
 }
 
-function commentRow(c, applied) {
-  const li = h('li', { class: applied ? 'applied' : '', draggable: true },
+// "Previous uses" is offered once the comment is on some other test, and opens the list of them.
+function commentRow(c, applied, usedElsewhere) {
+  const open = usedElsewhere && usesOpen === c.id;
+  const li = h('li', { class: [applied ? 'applied' : '', open ? 'uses-open' : ''].join(' ').trim(), draggable: true },
     tex('span', c.text, { class: 'text' }),
     h('span', { class: c.deduction < 0 ? 'ded bonus' : 'ded' }, c.deduction ? points(c.deduction) : ''),
     h('span', { class: 'tools' },
       h('button', { class: 'link', onclick: () => { editing = c.id; renderComments(); } }, 'Edit'),
       h('button', { class: 'link', onclick: () => duplicateComment(c) }, 'Duplicate'),
-      h('button', { class: 'link', onclick: () => deleteComment(c) }, 'Delete')));
+      h('button', { class: 'link', onclick: () => deleteComment(c) }, 'Delete'),
+      usedElsewhere
+        ? h('button', { class: open ? 'link on' : 'link', onclick: () => toggleUses(c) }, 'Previous uses')
+        : null),
+    open ? usesList(c) : null);
   li.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData('application/x-comment', String(c.id));
     e.dataTransfer.effectAllowed = 'copy';
   });
   return li;
+}
+
+function toggleUses(c) {
+  usesOpen = usesOpen === c.id ? null : c.id;
+  renderComments();
+}
+
+// Every test the comment is placed on, in grading order, with the pages it sits on there and the
+// test on screen marked. It stays open while tests change, so the uses are gone through one by one.
+function usesList(c) {
+  const placed = G.annotations.filter((a) => a.comment_id === c.id).sort((a, b) => a.page - b.page || a.y - b.y);
+  const rows = [];
+  G.submissions.forEach((s, i) => {
+    const here = placed.filter((a) => a.submission_id === s.id);
+    if (!here.length) return;
+    rows.push(h('button', { class: i === sidx ? 'current' : '', onclick: () => visitUse(i, here[0]) },
+      h('span', { class: 'name' }, studentLabel(i)),
+      h('span', { class: 'muted' }, `p. ${[...new Set(here.map((a) => a.page + 1))].join(', ')}`)));
+  });
+  return h('div', { class: 'uses' }, rows);
+}
+
+// A use is shown where it sits: its page, scrolled to the box, which flashes. The test being graded
+// is remembered on the first visit only, so Back returns there however many uses are looked at.
+function visitUse(i, a) {
+  if (!back && i !== sidx) back = { sidx, page };
+  sidx = i;
+  page = a.page;
+  editing = null;
+  render();
+  const box = viewer.querySelector(`.ann[data-id="${a.id}"]`);
+  if (!box) return;
+  bringIntoView(box, 'center');
+  box.classList.add('flash');
+}
+
+function goBack() {
+  if (!back) return;
+  ({ sidx, page } = back);
+  editing = null;
+  render();
+  const shown = shownPages();
+  if (shown.length > 1) bringIntoView(sheets()[shown.indexOf(page)]);
 }
 
 function usesOf(c) {
@@ -663,6 +724,8 @@ function go(i) {
 
 function selectProblem(id) {
   pid = id;
+  usesOpen = null;
+  back = null; // it was a place in grading the problem left behind
   const firstUngraded = G.submissions.findIndex((s) => !graded.has(key(s.id, pid)));
   go(firstUngraded >= 0 ? firstUngraded : sidx);
 }
@@ -707,6 +770,7 @@ $('#graded-state').addEventListener('click', async () => {
 });
 $('#prev-sub').addEventListener('click', () => go(sidx - 1));
 $('#next-sub').addEventListener('click', () => go(sidx + 1));
+$('#back').addEventListener('click', goBack);
 $('#prev-page').addEventListener('click', () => stepPage(-1));
 $('#next-page').addEventListener('click', () => stepPage(1));
 $('#answer-key').addEventListener('click', toggleKey);
