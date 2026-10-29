@@ -242,6 +242,11 @@ button#answer-key.on { background: var(--accent); border-color: var(--accent); c
 .tabs button { border: 1px solid var(--border); margin-right: -1px; padding: 3px 12px; }
 .tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; position: relative; }
 .tabs button .count { font-size: 13px; margin-left: 6px; opacity: 0.8; }
+/* Scratch paper is not a problem, so its tab stands a little apart from theirs. */
+.tabs button.scratch { margin-left: 10px; font-style: italic; }
+.scratch-count { font-size: 19px; font-weight: bold; }
+.scratch-hint { margin-top: 10px; }
+#viewer > .nothing { margin: 40px auto; text-align: center; }
 
 /* Annotation boxes. Sizes are fractions of page width; app/export.py uses the same values. */
 .ann {
@@ -389,6 +394,24 @@ button.wide { display: block; width: 100%; margin-top: 8px; padding: 6px; }
 .organize .cell .tools { position: absolute; right: 0; bottom: 0; display: flex; }
 .organize .cell .tools button { font-size: 11px; padding: 0 5px; margin-left: -1px; }
 .organize .cell .tools button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* Scratch paper: pages on the end of a test past its printed ones, which it was pulled down over. */
+.organize .cell.scratch { border-style: dashed; }
+.organize .cell .tag {
+  position: absolute; right: 0; top: 0; padding: 0 4px;
+  font-size: 11px; color: var(--accent); background: var(--bg-alt); border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+/* The bar under a test that pulls it longer or shorter. While it is pulled, the pages it would take
+   show up faded under it and fade out where they are now, and pages it would give back fade out. */
+.organize .pull {
+  height: 26px; display: flex; align-items: center; justify-content: center;
+  font-size: 12px; color: var(--muted); border: 1px dashed var(--border); background: var(--bg);
+  cursor: ns-resize; touch-action: none;
+}
+.organize .pull:hover, .organize .pull.pulling { color: var(--accent); border-color: var(--accent); }
+.organize .cell.ghost { border-color: var(--accent); opacity: 0.7; pointer-events: none; }
+.board.pulling { padding-bottom: 60vh; }
+.organize .cell.taken, .organize .cell.leaving { opacity: 0.3; }
 
 /* ------------------------------------------------------------ results */
 

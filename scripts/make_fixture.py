@@ -7,6 +7,7 @@ Writes:
     answer_key.pdf    the same 5 pages with the correct work filled in
     scans.pdf         3 students x 5 pages = 15 pages
     scans_duplex.pdf  the same with a blank back after every page = 30 pages
+    scans_scratch.pdf the 15 pages with scratch paper behind two tests: 1 page and 2 = 18 pages
     roster.txt        the 3 students, in both accepted formats
 """
 
@@ -86,7 +87,18 @@ def _rasterize(doc: pymupdf.Document) -> pymupdf.Document:
     return out
 
 
-def make_scans(path: Path, duplex: bool = False) -> Path:
+def _draw_scratch_page(page: pymupdf.Page, rng: random.Random) -> None:
+    """A sheet of scrap paper: no print, just working in the student's hand."""
+    for k in range(rng.randint(2, 4)):
+        a, b = rng.randint(2, 9), rng.randint(2, 9)
+        page.insert_text(
+            (90 + rng.uniform(0, 160), 120 + 130 * k), f"{a} * {b} = {a * b}", fontname="tiit", fontsize=22, color=INK
+        )
+
+
+def make_scans(path: Path, duplex: bool = False, scratch: dict[int, int] | None = None) -> Path:
+    """Every student's test in turn. `scratch` gives some of them pages of scrap paper, scanned on
+    the end of their test as they were handed in."""
     rng = random.Random(7)
     doc = pymupdf.open()
     for s, (first, last) in enumerate(STUDENTS):
@@ -104,6 +116,8 @@ def make_scans(path: Path, duplex: bool = False) -> Path:
                     )
             if duplex:
                 doc.new_page(width=W, height=H)
+        for _ in range((scratch or {}).get(s, 0)):
+            _draw_scratch_page(doc.new_page(width=W, height=H), rng)
     scanned = _rasterize(doc)
     scanned.save(path, garbage=3, deflate=True)
     scanned.close()
@@ -125,6 +139,7 @@ def make_all(out: Path) -> dict[str, Path]:
         "key": make_key(out / "answer_key.pdf"),
         "scans": make_scans(out / "scans.pdf"),
         "duplex": make_scans(out / "scans_duplex.pdf", duplex=True),
+        "scratch": make_scans(out / "scans_scratch.pdf", scratch={0: 1, 2: 2}),
         "roster": make_roster(out / "roster.txt"),
     }
 

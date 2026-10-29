@@ -72,6 +72,8 @@ GRADER_DATA=~/Library/"Application Support"/MathTestGrader uv run grader
    split the job into several PDFs, add them in order: each one carries on where the last stopped.
 4. Organize pages: one column per test. Drag a page that was fed in the wrong order to its slot, turn
    the ones that came out upside down or mirrored, then press "Order is correct" to unlock the rest.
+   Scratch paper handed in behind a test turns up at the start of the next one: pull the test down
+   by the bar under it to take those pages, and every test after it moves along.
 5. Match names: click the student for each cover page (the first page, when there is no cover).
 6. Grade: pick a problem, place rubric comments on each student's page, press Enter for the next student.
    A comment's "points off" can be negative, which adds points instead, for bonus questions.
@@ -80,6 +82,8 @@ GRADER_DATA=~/Library/"Application Support"/MathTestGrader uv run grader
    "Answer key" opens the key in a column beside the student's work, scrolled to that problem's
    page. The column scrolls on its own, so an answer running onto the next page is read by carrying
    on down, and the student's page never moves.
+   "Scratch paper", after the last problem, shows each test's scratch pages. It carries no points:
+   to mark work on it, open its problem and step onto those pages with Next page.
 7. Results: review the table with the average, median, high and low below it, download the CSV,
    export annotated PDFs.
 

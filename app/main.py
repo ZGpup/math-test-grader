@@ -83,10 +83,11 @@ def batch_info(conn: sqlite3.Connection, b: sqlite3.Row, blank_pages: int) -> di
     page_map = json.loads(b["page_map"])
     stats = conn.execute(
         """SELECT COUNT(*) AS tests, COUNT(student_id) AS matched,
+                  COALESCE(SUM(page_count > ?), 0) AS scratch,
                   (SELECT COUNT(*) FROM annotations a JOIN submissions s2 ON s2.id = a.submission_id
                    WHERE s2.batch_id = ?) AS annotations
            FROM submissions WHERE batch_id = ?""",
-        (b["id"], b["id"]),
+        (b["pages_per_test"], b["id"], b["id"]),
     ).fetchone()
     return {
         "id": b["id"],
@@ -94,7 +95,7 @@ def batch_info(conn: sqlite3.Connection, b: sqlite3.Row, blank_pages: int) -> di
         "filename": b["filename"],
         "page_count": b["page_count"],
         "pages_per_test": b["pages_per_test"],
-        "leftover": b["page_count"] % b["pages_per_test"],
+        "leftover": len(db.spare_pages(conn, b["id"])),
         "page_map": page_map,
         "mode": pdf.mapping_mode(blank_pages, b["pages_per_test"], page_map),
         "checked": bool(b["checked"]),
@@ -251,6 +252,7 @@ class ScanPageIn(BaseModel):
 
 class BatchPagesIn(BaseModel):
     pages: list[ScanPageIn]
+    sizes: list[int] | None = None  # pages in each test, in test order; omitted keeps them as they are
 
 
 class MatchIn(BaseModel):
@@ -554,20 +556,11 @@ def delete_problem(problem_id: int):
 # ---------------------------------------------------------------- batches
 
 
-def add_submissions(conn: sqlite3.Connection, batch_id: int, pages_per_test: int) -> int:
+def add_submissions(conn: sqlite3.Connection, batch_id: int) -> int:
     """Cut new tests out of the spare pages, in their order, while a full test's worth is left.
-    Returns how many."""
-    spare = [(p["scan_page"], p["upside_down"], p["mirrored"]) for p in db.spare_pages(conn, batch_id)]
-    have = conn.execute("SELECT COUNT(*) FROM submissions WHERE batch_id = ?", (batch_id,)).fetchone()[0]
-    fresh = len(spare) // pages_per_test
-    for n in range(fresh):
-        cur = conn.execute(
-            "INSERT INTO submissions (batch_id, first_page, page_count) VALUES (?, ?, ?)",
-            (batch_id, (have + n) * pages_per_test, pages_per_test),
-        )
-        db.set_pages(conn, cur.lastrowid, spare[n * pages_per_test : (n + 1) * pages_per_test])
-    db.set_spare_pages(conn, batch_id, spare[fresh * pages_per_test :])
-    return fresh
+    The tests already there keep their pages. Returns how many."""
+    pages = db.batch_pages(conn, batch_id) + db.spare_pages(conn, batch_id)
+    return db.set_batch_pages(conn, batch_id, [(p["scan_page"], p["upside_down"], p["mirrored"]) for p in pages])
 
 
 @app.post("/api/assignments/{assignment_id}/batches")
@@ -605,7 +598,7 @@ def upload_batch(assignment_id: int, file: UploadFile = File(...), pages_per_tes
                 json.dumps(pdf.default_page_map(a["blank_pages"], ppt)),
             ),
         )
-        add_submissions(conn, cur.lastrowid, ppt)
+        add_submissions(conn, cur.lastrowid)
         return assignment_detail(conn, assignment_id)
 
 
@@ -625,7 +618,7 @@ def continue_scan(assignment_id: int, scan: sqlite3.Row, file: UploadFile) -> di
     with db.session() as conn:
         names = f"{scan['filename']}, {file.filename or 'scan.pdf'}"
         conn.execute("UPDATE batches SET page_count = ?, filename = ? WHERE id = ?", (total, names, scan["id"]))
-        if add_submissions(conn, scan["id"], scan["pages_per_test"]):
+        if add_submissions(conn, scan["id"]):
             # New tests have never been looked at, so the order needs checking again.
             conn.execute("UPDATE batches SET checked = 0 WHERE id = ?", (scan["id"],))
         return assignment_detail(conn, assignment_id)
@@ -694,15 +687,26 @@ def batch_state(conn: sqlite3.Connection, batch_id: int) -> dict:
     b = fetch(conn, "SELECT * FROM batches WHERE id = ?", (batch_id,))
     a = assignment_row(conn, b["assignment_id"])
     subs = [s for s in db.submissions(conn, b["assignment_id"]) if s["batch_id"] == batch_id]
+    # The page each placed comment is on, so the screen can say what pulling a test shorter, or
+    # pushing one off the end, would take away with it.
+    marks: dict[int, list[int]] = {}
+    for r in conn.execute(
+        """SELECT a.submission_id, a.page FROM annotations a JOIN submissions s ON s.id = a.submission_id
+           WHERE s.batch_id = ? ORDER BY a.page""",
+        (batch_id,),
+    ):
+        marks.setdefault(r["submission_id"], []).append(r["page"])
     return assignment_meta(conn, a) | {
         "batch": batch_info(conn, b, a["blank_pages"]),
         "slots": slot_labels(conn, a, b),
         "tests": [
             {
                 "id": s["id"],
+                "student_id": s["student_id"],
                 "first_name": s["first_name"],
                 "last_name": s["last_name"],
                 "pages": s["pages"],
+                "marks": marks.get(s["id"], []),
             }
             for s in subs
         ],
@@ -718,17 +722,31 @@ def get_batch_pages(batch_id: int):
 
 @app.put("/api/batches/{batch_id}/pages")
 def put_batch_pages(batch_id: int, body: BatchPagesIn):
-    """Reorder and flip the pages of a batch, spare pages last. The pages themselves must stay the same ones."""
+    """Reorder and flip the pages of a batch, spare pages last, and say how long each test is. The
+    pages themselves must stay the same ones.
+
+    A test is pages per test long, plus the scratch paper on its end: the pages after it it was
+    pulled down over. Lengths that leave a whole test's worth of pages over make new tests from them.
+    """
     with db.session() as conn:
-        fetch(conn, "SELECT id FROM batches WHERE id = ?", (batch_id,))
+        b = fetch(conn, "SELECT id, pages_per_test FROM batches WHERE id = ?", (batch_id,))
         current = db.batch_pages(conn, batch_id) + db.spare_pages(conn, batch_id)
         if len(body.pages) != len(current):
             raise HTTPException(400, f"Expected {len(current)} pages, got {len(body.pages)}")
         if sorted(p.scan_page for p in body.pages) != sorted(p["scan_page"] for p in current):
             raise HTTPException(400, "The same pages must be used exactly once each")
-        db.set_batch_pages(
-            conn, batch_id, [(p.scan_page, int(p.upside_down), int(p.mirrored)) for p in body.pages]
+        if body.sizes is not None:
+            (tests,) = conn.execute("SELECT COUNT(*) FROM submissions WHERE batch_id = ?", (batch_id,)).fetchone()
+            if len(body.sizes) != tests:
+                raise HTTPException(400, f"Expected {tests} test lengths, got {len(body.sizes)}")
+            if any(n < b["pages_per_test"] for n in body.sizes):
+                raise HTTPException(400, f"A test has at least {b['pages_per_test']} pages")
+        made = db.set_batch_pages(
+            conn, batch_id, [(p.scan_page, int(p.upside_down), int(p.mirrored)) for p in body.pages], body.sizes
         )
+        if made:
+            # New tests have never been looked at, so the order needs checking again.
+            conn.execute("UPDATE batches SET checked = 0 WHERE id = ?", (batch_id,))
         return batch_state(conn, batch_id)
 
 

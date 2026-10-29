@@ -56,8 +56,8 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE TABLE IF NOT EXISTS submissions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     batch_id INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
-    first_page INTEGER NOT NULL,           -- where this test starts in scan order (sort key and size)
-    page_count INTEGER NOT NULL,
+    first_page INTEGER NOT NULL,           -- where this test starts in the batch's page list (sort key)
+    page_count INTEGER NOT NULL,           -- pages per test, plus the scratch paper on its end
     student_id INTEGER REFERENCES students(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS submission_pages (
@@ -373,16 +373,42 @@ def set_spare_pages(conn: sqlite3.Connection, batch_id: int, pages: list[tuple[i
     conn.execute("UPDATE batches SET spare = ? WHERE id = ?", (json.dumps(spare), batch_id))
 
 
-def set_batch_pages(conn: sqlite3.Connection, batch_id: int, flat: list[tuple[int, int, int]]) -> None:
-    """Deal a flat page list back out to the tests of a batch, in order. What is left is spare."""
+def set_batch_pages(
+    conn: sqlite3.Connection, batch_id: int, flat: list[tuple[int, int, int]], sizes: list[int] | None = None
+) -> int:
+    """Deal a flat page list back out to the tests of a batch, in order, and return how many new tests that made.
+
+    Each test takes its own number of pages: `sizes`, in test order, or the number it has. A test
+    longer than pages per test carries scratch paper on its end, so one pulled longer pushes every
+    test after it along, and they keep their own lengths. Should the pages run short, a test takes
+    what is left, and one left without a whole test's worth is dropped. Pages a test gives up lose
+    the comments placed on them. Whole tests' worth of the pages left over become new tests, as
+    the next PDF's pages do; what is left after that is spare.
+    """
+    ppt = conn.execute("SELECT pages_per_test FROM batches WHERE id = ?", (batch_id,)).fetchone()[0]
     subs = conn.execute(
         "SELECT id, page_count FROM submissions WHERE batch_id = ? ORDER BY first_page, id", (batch_id,)
     ).fetchall()
     at = 0
-    for s in subs:
-        set_pages(conn, s["id"], flat[at : at + s["page_count"]])
-        at += s["page_count"]
+    for s, want in zip(subs, sizes or [s["page_count"] for s in subs]):
+        size = min(want, len(flat) - at)
+        if size < ppt:
+            conn.execute("DELETE FROM submissions WHERE id = ?", (s["id"],))
+            continue
+        conn.execute("UPDATE submissions SET first_page = ?, page_count = ? WHERE id = ?", (at, size, s["id"]))
+        conn.execute("DELETE FROM annotations WHERE submission_id = ? AND page >= ?", (s["id"], size))
+        set_pages(conn, s["id"], flat[at : at + size])
+        at += size
+    made = 0
+    while len(flat) - at >= ppt:
+        cur = conn.execute(
+            "INSERT INTO submissions (batch_id, first_page, page_count) VALUES (?, ?, ?)", (batch_id, at, ppt)
+        )
+        set_pages(conn, cur.lastrowid, flat[at : at + ppt])
+        at += ppt
+        made += 1
     set_spare_pages(conn, batch_id, flat[at:])
+    return made
 
 
 def submissions(conn: sqlite3.Connection, assignment_id: int, roster_order: bool = False) -> list[dict]:
@@ -390,7 +416,7 @@ def submissions(conn: sqlite3.Connection, assignment_id: int, roster_order: bool
     order = "st.id IS NULL, st.position, b.id, s.first_page" if roster_order else "b.id, s.first_page"
     rows = conn.execute(
         f"""SELECT s.id, s.batch_id, s.first_page, s.page_count, s.student_id,
-                   st.first_name, st.last_name, b.key, b.page_map
+                   st.first_name, st.last_name, b.key, b.page_map, b.pages_per_test
             FROM submissions s
             JOIN batches b ON b.id = s.batch_id
             LEFT JOIN students st ON st.id = s.student_id

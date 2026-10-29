@@ -14,7 +14,7 @@ uv run grader --port 8001 --no-browser
 All user data (database, uploaded PDFs, rendered pages, exports) lives in `./data/`, which is gitignored.
 Set `GRADER_DATA=/some/dir` to use another location.
 
-Fake data to try it out, written to `data/fixtures/` (blank test, answer key, 15-page scan, 30-page duplex scan, roster):
+Fake data to try it out, written to `data/fixtures/` (blank test, answer key, 15-page scan, 30-page duplex scan, 18-page scan with scratch paper behind two tests, roster):
 
 ```sh
 uv run python scripts/make_fixture.py
@@ -37,11 +37,12 @@ uv run pytest
    answered on if the key is not laid out like the test.
 3. Upload scan PDFs with the pages per test, and check the problem-to-scan-page mapping.
 4. Organize pages: one column per test. Drag a misfed page to its slot, turn the ones that came out
-   upside down or mirrored, then press "Order is correct".
+   upside down or mirrored, pull a test down by the bar under it over the scratch paper scanned
+   behind it, then press "Order is correct".
 5. Match names: click the student for each cover page.
 6. Grade: pick a problem, then put comments on the page — drag one out of the sidebar, or double-click
    the page to write one right there; double-click a placed one to change it. Press Enter for the
-   next student.
+   next student. "Scratch paper", after the last problem, shows each test's scratch pages.
    Tick "Anonymous grading" on the assignment first to grade without the names.
 7. Results: review the table with the average, median, high and low below it, download the CSV,
    export annotated PDFs, or download one student's from the PDF link on their row.
@@ -93,13 +94,21 @@ Answer key
 Scans
 - The problem-to-scan-page mapping is stored per blank page (cover included), so changing problem labels or points never loses it. When pages per test is neither equal to nor double the blank page count, the mapping table opens with a one-to-one default (clamped to the last scan page).
 - An assignment has one scan, however many PDFs it took. A scanner that cuts a job in half produces files that carry on from each other, so a later PDF is appended to the first one in upload order: its pages are added to `uploads/<key>.pdf`, rendered from the old page count up (so cached images stay good), and the stream is re-cut into tests. A test can therefore span two files. Pages per test is asked once, for the first PDF.
-- Pages past the last full test are not lost, they wait to be the start of the next test when the next PDF arrives. Appending never touches tests that already exist, and it clears `checked` only when it makes new ones.
+- Pages past the last test are not lost, they wait to be the start of the next test when the next PDF arrives. Appending never touches tests that already exist, and it clears `checked` only when it makes new ones.
 - Those spare pages are a "Left over" column at the end of the organize screen, part of the same flat page list, so a page the feeder left at the end can be dragged into a test (pushing the last test's last page out into the column). Their order and flips are kept in `batches.spare` (JSON), and the next PDF cuts its first test from them in that order. `db.spare_pages` reconciles the stored list with what the tests hold, adding any page held nowhere in scan order, so an older scan needs no migration beyond the column.
+
+Scratch paper
+- Students hand scrap work in behind their test, so it is scanned on the end of it, and the fixed cut every pages-per-test puts it at the start of the next test, shifting everything after it. A test is therefore pages per test long *plus* any scratch paper on its end: `submissions.page_count` is its own length, and the pages past pages per test are its scratch paper. Nothing else marks them, so no migration was needed — every older test was exactly pages per test long.
+- The organize screen has a bar under each test that pulls it down a page at a time, over the pages after it, and pushes it back up. The batch is one flat page list, so every test after it moves along by as many and keeps its own length (its scratch paper goes with it), and spare pages are used up first. While pulling, the pages to be taken show faded under the test and fade where they are now; the board gets room below the columns and scrolls near the window edge, because a bar at the bottom of the window has nowhere to be pulled to otherwise.
+- The server deals the pages out (`db.set_batch_pages`, sent `sizes` with `PUT /api/batches/{b}/pages`); `losses` in `static/js/organize.js` works out the same deal to warn first. Each test takes its length, or what is left if the pages run short; one left without a whole test's worth is deleted with its name match and comments, its pages left over. Whole tests' worth of what is left over then become new tests, so pushing a test back up brings one back — a new one, to be matched again — and clears `checked`, like an appended PDF. Appending a PDF is the same deal with every length unchanged.
+- Pages a test gives up take the comments placed on them along (annotations at `page >= page_count` are deleted): those slots no longer exist, and a comment left there would still deduct.
+- Grading shows a "Scratch paper" tab after the last problem once any test has some. It stacks the test's scratch pages, with every comment placed on them shown faded, and has no score, comments or graded flag of its own: scratch paper is not a problem and is in no results column, CSV column or score box. A problem's comments are put on scratch paper by stepping onto it with Next page from that problem, like any other page of the test. A test without scratch paper shows that it has none (`page` is null). The tab opens on the test being graded if it has scratch paper, since that is usually why it was opened, else on the next one that does; Next goes to the next test with scratch paper.
+- Scratch pages are part of the test everywhere else: the exported PDF carries them after the printed pages, with their comments.
 - Changing pages per test re-splits the whole scan. That discards the name matches and placed comments, so it asks first.
 
 Page order
-- Which scan page sits in a test's page slot is stored per slot (`submission_pages`), so a misfed or upside-down page is fixed once and every screen follows. `submissions.first_page` only marks where a test starts in scan order and how many pages it has.
-- The organize screen shows the batch as one flat page list cut into tests. Dropping a page pulls it out and inserts it at that slot, shifting everything in between, so test boundaries and page counts never change and a page fed in the wrong order is fixed with one drag. The row buttons turn a whole row, which is the duplex case where every back side is upside down.
+- Which scan page sits in a test's page slot is stored per slot (`submission_pages`), so a misfed or upside-down page is fixed once and every screen follows. `submissions.first_page` only marks where a test starts in the batch's page list, to order the tests.
+- The organize screen shows the batch as one flat page list cut into tests. Dropping a page pulls it out and inserts it at that slot, shifting everything in between, so test boundaries and page counts never change and a page fed in the wrong order is fixed with one drag. Only pulling a test longer or shorter (see Scratch paper) moves the boundaries. The row buttons turn a whole row, which is the duplex case where every back side is upside down.
 - Flips are two independent flags, `upside_down` and `mirrored`. On screen they are a CSS transform on the image (`.flip`); in the export the same turn is baked into the PDF page, 180° via the page rotation and the mirror via a matrix prepended to the content stream. Annotations are drawn afterwards, so they read the right way up and land where they were placed.
 - Each scan carries a `checked` flag. Match names and Grade stay locked until every scan's order is confirmed, because both hang off page slots. Re-splitting clears it; fixing the order later does not.
 - Annotations belong to a page slot, not to a scan page. Moving pages after grading leaves them where they were, and the organize screen warns when comments are already placed.

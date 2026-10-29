@@ -19,11 +19,23 @@ const problem = () => G.problems.find((p) => p.id === pid);
 const sub = () => G.submissions[sidx];
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const slotOf = (s, blankPage) => clamp(s.page_map[blankPage] || 0, 0, s.page_count - 1);
+
+// The Scratch paper tab, after the last problem: the pages on the end of a test past its printed
+// ones, which it was pulled down over on the organize screen. They belong to no problem, so the tab
+// has no score and no comments of its own; a problem's comments reach them by stepping there with
+// Next page, like any other page of the test. The tab is there once some test has scratch paper.
+const SCRATCH = 'scratch';
+const onScratch = () => pid === SCRATCH;
+const scratchPages = (s = sub()) =>
+  Array.from({ length: Math.max(0, s.page_count - s.pages_per_test) }, (_, i) => s.pages_per_test + i);
+const withScratch = () => G.submissions.filter((s) => scratchPages(s).length).length;
+
 // The page of a test a problem starts on, and every page of it the problem is printed on: where it
-// starts and each later page it runs onto, in page order, each once.
-const mappedPage = (s = sub(), p = problem()) => slotOf(s, p.page);
+// starts and each later page it runs onto, in page order, each once. On the Scratch paper tab, the
+// test's scratch pages, and null for the page when it has none.
+const mappedPage = (s = sub(), p = problem()) => (p ? slotOf(s, p.page) : scratchPages(s)[0] ?? null);
 const problemPages = (s = sub(), p = problem()) =>
-  [...new Set(p.pages.map((i) => slotOf(s, i)))].sort((a, b) => a - b);
+  (p ? [...new Set(p.pages.map((i) => slotOf(s, i)))].sort((a, b) => a - b) : scratchPages(s));
 const viewer = $('#viewer');
 const keyViewer = $('#key-viewer');
 
@@ -98,7 +110,7 @@ function renderKey() {
     return;
   }
   if (keyScrolledFor !== pid) {
-    scrollKeyToProblem();
+    if (!onScratch()) scrollKeyToProblem(); // scratch paper has no answers: the key stays put
     keyScrolledFor = pid;
   }
 }
@@ -139,19 +151,22 @@ function render() {
 
 // The viewer holds every page of the problem, stacked, while the page being looked at is one of
 // them, so a problem running over two pages is read and marked in one place. A look at any other
-// page of the test shows that page on its own.
+// page of the test shows that page on its own. Scratch paper on a test that has none shows nothing.
 function shownPages() {
+  if (page === null) return [];
   const own = problemPages();
   return own.includes(page) ? own : [page];
 }
 
-const sheets = () => [...viewer.children];
+const sheets = () => [...viewer.querySelectorAll(':scope > .sheet')];
 
 // The sheets are kept and their images swapped, rather than rebuilt, so a page never blinks.
 function renderSheets() {
   const s = sub();
   const shown = shownPages();
   const have = sheets();
+  viewer.querySelector(':scope > .nothing')?.remove();
+  if (!shown.length) viewer.append(h('p', { class: 'nothing muted' }, 'No scratch paper on this test'));
   while (have.length > shown.length) have.pop().remove();
   while (have.length < shown.length) {
     const el = h('div', { class: 'sheet' }, h('img', { alt: '', draggable: 'false' }));
@@ -169,14 +184,15 @@ function renderSheets() {
 
 function renderPageControls() {
   const s = sub();
-  $('#page-label').textContent = `Page ${page + 1}/${s.page_count}`;
-  $('#prev-page').disabled = page === 0;
-  $('#next-page').disabled = page === s.page_count - 1;
+  $('#page-label').textContent = page === null ? `${s.page_count} pages` : `Page ${page + 1}/${s.page_count}`;
+  $('#prev-page').disabled = page === null || page === 0;
+  $('#next-page').disabled = page === null || page === s.page_count - 1;
 }
 
 // Prev and Next page step through the test one page at a time. A step onto another page of the
 // problem scrolls the stack to it; a step off the problem's pages shows that page alone.
 function stepPage(delta) {
+  if (page === null) return;
   const before = shownPages().length;
   page = clamp(page + delta, 0, sub().page_count - 1);
   render();
@@ -226,14 +242,30 @@ viewer.addEventListener('scroll', followScroll);
 
 function renderTabs() {
   const n = G.submissions.length;
+  const scratch = withScratch();
   $('#tabs').replaceChildren(...G.problems.map((p) => {
     const done = G.submissions.filter((s) => graded.has(key(s.id, p.id))).length;
     return h('button', { class: p.id === pid ? 'active' : '', title: `Problem ${p.label}`, onclick: () => selectProblem(p.id) },
       p.label, h('span', { class: 'count' }, `${done}/${n}`));
-  }));
+  }), scratch ? h('button', {
+    class: onScratch() ? 'active scratch' : 'scratch',
+    title: `${plural(scratch, 'test has', 'tests have')} scratch paper`,
+    onclick: () => selectProblem(SCRATCH),
+  }, 'Scratch paper', h('span', { class: 'count' }, scratch)) : '');
 }
 
 function renderScore() {
+  const scratch = onScratch();
+  $('#score-row').hidden = scratch;
+  $('#problem-side').hidden = scratch;
+  $('#scratch-side').hidden = !scratch;
+  $('#scratch-hint').hidden = !scratch;
+  $('#next').title = scratch ? 'The next test with scratch paper (Enter)' : 'Mark graded and go to the next student (Enter)';
+  if (scratch) {
+    const n = scratchPages().length;
+    $('#scratch-count').textContent = n ? `${plural(n, 'page', 'pages')} of scratch paper` : 'No scratch paper';
+    return;
+  }
   const p = problem();
   const s = sub();
   const isGraded = graded.has(key(s.id, p.id));
@@ -298,6 +330,7 @@ function annBox(a, c) {
 function renderComments() {
   const p = problem();
   const s = sub();
+  if (!p) return $('#comments').replaceChildren(); // the Scratch paper tab has none of its own
   const placedOn = new Map(); // comment id -> ids of the tests it is placed on
   for (const a of G.annotations) {
     if (!placedOn.has(a.comment_id)) placedOn.set(a.comment_id, new Set());
@@ -604,6 +637,7 @@ function openSpot(el, x, y, edit = null) {
 viewer.addEventListener('dblclick', (e) => {
   const target = e.target.closest('.sheet');
   if (!target || e.target.closest('.ann, .spot-form')) return;
+  if (onScratch()) return notice('Open the problem this work belongs to, to comment on it');
   const rect = imageRect(target);
   if (!rect.width || !rect.height) return;
   openSpot(target, clamp((e.clientX - rect.left) / rect.width, 0, 1), clamp((e.clientY - rect.top) / rect.height, 0, 1));
@@ -726,8 +760,21 @@ function selectProblem(id) {
   pid = id;
   usesOpen = null;
   back = null; // it was a place in grading the problem left behind
+  if (onScratch()) return go(nextWithScratch(sidx - 1, true));
   const firstUngraded = G.submissions.findIndex((s) => !graded.has(key(s.id, pid)));
   go(firstUngraded >= 0 ? firstUngraded : sidx);
+}
+
+// The first test after `from` that has scratch paper, or -1. Scratch paper opens on the test being
+// graded when it has some, since it is usually opened to read that student's; otherwise on the next
+// one that does, coming round from the start (`wrap`).
+function nextWithScratch(from, wrap = false) {
+  const n = G.submissions.length;
+  for (let k = 1; k <= (wrap ? n : n - 1 - from); k++) {
+    const i = (from + k) % n;
+    if (scratchPages(G.submissions[i]).length) return i;
+  }
+  return wrap ? sidx : -1;
 }
 
 async function setGraded(s, p, value) {
@@ -747,6 +794,13 @@ async function setGraded(s, p, value) {
 // Mark graded and advance. Updates locally first so fast repeated presses never skip a student.
 function next() {
   if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  if (onScratch()) {
+    // Nothing to mark graded: Next only finds the next test with scratch paper.
+    const i = nextWithScratch(sidx);
+    if (i >= 0) go(i);
+    else notice('No more scratch paper');
+    return;
+  }
   const s = sub();
   const p = problem();
   setGraded(s, p, true).catch(() => {});
@@ -765,6 +819,7 @@ $('#next').addEventListener('click', next);
 $('#graded-state').addEventListener('click', async () => {
   const s = sub();
   const p = problem();
+  if (!p) return;
   await setGraded(s, p, !graded.has(key(s.id, p.id)));
   render();
 });
@@ -814,8 +869,8 @@ async function load() {
     return;
   }
   buildKeyPages();
-  const requestedProblem = parseInt(param('problem'), 10);
-  pid = G.problems.some((p) => p.id === requestedProblem) ? requestedProblem : G.problems[0].id;
+  const requestedProblem = param('problem') === SCRATCH && withScratch() ? SCRATCH : parseInt(param('problem'), 10);
+  pid = requestedProblem === SCRATCH || G.problems.some((p) => p.id === requestedProblem) ? requestedProblem : G.problems[0].id;
   const requestedSub = G.submissions.findIndex((s) => String(s.id) === param('sub'));
   const firstUngraded = G.submissions.findIndex((s) => !graded.has(key(s.id, pid)));
   go(requestedSub >= 0 ? requestedSub : Math.max(0, firstUngraded));
