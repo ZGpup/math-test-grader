@@ -860,6 +860,7 @@ document.addEventListener('keydown', (e) => {
 async function load() {
   G = await GET(`/api/assignments/${assignmentId}/grading`);
   header(assignmentCrumbs(G, 'Grade'));
+  $('#results').href = `results.html?id=${assignmentId}`;
   $('#anonymous').hidden = !G.anonymous;
   for (const [s, p] of G.graded) graded.add(key(s, p));
   indexComments();

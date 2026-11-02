@@ -44,6 +44,7 @@ uv run pytest
    the page to write one right there; double-click a placed one to change it. Press Enter for the
    next student. "Scratch paper", after the last problem, shows each test's scratch pages.
    Tick "Anonymous grading" on the assignment first to grade without the names.
+   "Results", at the right end of the problem tabs, goes back to the results table.
 7. Results: review the table with the average, median, high and low below it, download the CSV,
    export annotated PDFs, or download one student's from the PDF link on their row.
 
