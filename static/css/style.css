@@ -211,8 +211,9 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
 }
 .sheet img { display: block; width: 100%; -webkit-user-drag: none; }
 /* Pinch zoom on the grading page widens the sheets themselves rather than scaling them, so annotation
-   sizes (container units) and positions (percentages) follow and placing a comment stays exact. */
-#viewer .sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
+   sizes (container units) and positions (percentages) follow and placing a comment stays exact.
+   The answer key column zooms the same way, with a zoom of its own. */
+#viewer .sheet, #key-viewer .sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
 /* A problem running over several pages has them all stacked here, in page order. */
 #viewer .sheet + .sheet { margin-top: 14px; }
 .sheet.drop-target { outline: 2px solid var(--accent); }
@@ -221,20 +222,24 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
    scrolling on its own, so the student's page stays put while the key is read. Annotation sizes
    are container units of their own sheet, so the boxes stay true to the page at half the width. */
 .workspace.with-key { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 350px; }
-.key-viewer { border-left: 1px solid var(--border); padding-top: 0; }
-.key-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0 0 10px;
-  padding: 5px 0;
+/* The heading sits above the pages rather than scrolling with them, so a key zoomed wider than the
+   column and scrolled sideways never carries it off. */
+.key-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border);
   background: var(--bg-sunken);
+}
+.key-head {
+  padding: 5px 0;
   color: var(--accent);
   font-weight: bold;
   text-align: center;
 }
+#key-pages { flex: 1; min-height: 0; padding-top: 10px; }
 .key-sheet + .key-sheet { margin-top: 14px; }
-.key-sheet { scroll-margin-top: 42px; }  /* scrolled-to pages clear the sticky heading */
+.key-sheet { scroll-margin-top: 10px; }  /* a scrolled-to page keeps a gap above it */
 .key-cap { border-top: 1px solid var(--border); padding: 2px 6px; color: var(--muted); font-size: 13px; }
 button#answer-key.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 

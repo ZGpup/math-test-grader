@@ -48,7 +48,7 @@ uv run pytest
 7. Results: review the table with the average, median, high and low below it, download the CSV,
    export annotated PDFs, or download one student's from the PDF link on their row.
 
-Keyboard: grading uses `←`/`→` to change students, `a` to show the answer key beside the work, `0` to undo a pinch zoom, and `Enter` for Next. In a comment box, `Enter` saves it and `shift`+`Enter` starts a new line. Matching uses typing to filter the roster, `Enter` to assign the top match, and `↑`/`↓` to change tests.
+Keyboard: grading uses `←`/`→` to change students, `a` to show the answer key beside the work, `0` to undo a pinch zoom (of the column under the pointer, or both), and `Enter` for Next. In a comment box, `Enter` saves it and `shift`+`Enter` starts a new line. Matching uses typing to filter the roster, `Enter` to assign the top match, and `↑`/`↓` to change tests.
 
 ## Layout
 
@@ -86,6 +86,7 @@ Answer key
 - `answer_key_pages` is stored because the whole key is laid out at once. `db.migrate` fills it in for a key uploaded before it existed by counting that key's rendered page images, so an old key does not come back as a key of no pages.
 - A new blank test clears the answer key, the way it clears the problems, because the key answered the old test.
 - While grading, "Answer key" (`a`) opens the key as a third column beside the student's work, holding every key page and scrolling on its own, so reading the key never moves the student's page. Annotation sizes are container units of their own sheet, so the boxes stay true to the page at half the width and exported PDFs still match. The column is only a picture: comments are placed on the student's page as usual, open or closed.
+- The key column pinch-zooms like the student's work (see Grading), with a zoom of its own: `pinchZoom` in `static/js/grade.js` is attached to each column. Its "Answer key" heading sits above the scrolling pages (`#key-pages`) rather than being sticky inside them, because a sticky heading in a column zoomed wider than itself is carried off when it is scrolled sideways. `0` puts back the zoom of the column under the pointer, or of both when it is over neither.
 - Each problem says which key page its answers start on (`problems.key_page`, `-1` for "follow the test"). A key is often laid out like the test but need not be: two problems printed on one page of the test can have their answers on two key pages, because the worked solution to the first one filled the page. `pdf.answer_key_page` resolves the stored value — the page chosen, else the key page sitting where the problem sits in the test, always clamped to the key's last page, `None` when there is no key — and the API sends the answer as `key_at` beside the stored `key_page`, so the screens never work the rule out themselves.
 - Only the page the answers *start* on is stored. The column holds every page and scrolls, so an answer running onto the page after it is read by carrying on down; nothing has to describe a range.
 - The column scrolls to that page when it opens and when the problem changes. Changing student leaves it alone, and so does scrolling it yourself.

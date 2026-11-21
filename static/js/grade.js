@@ -38,6 +38,7 @@ const problemPages = (s = sub(), p = problem()) =>
   (p ? [...new Set(p.pages.map((i) => slotOf(s, i)))].sort((a, b) => a - b) : scratchPages(s));
 const viewer = $('#viewer');
 const keyViewer = $('#key-viewer');
+const keyPages = $('#key-pages');
 
 function indexComments() {
   comments = new Map(G.problems.flatMap((p) => p.comments.map((c) => [c.id, c])));
@@ -71,7 +72,7 @@ const hasKey = () => !!G.answer_key && G.answer_key_pages > 0;
 
 function buildKeyPages() {
   if (!hasKey()) return;
-  $('#key-pages').replaceChildren(...Array.from({ length: G.answer_key_pages }, (_, i) => {
+  keyPages.replaceChildren(...Array.from({ length: G.answer_key_pages }, (_, i) => {
     const answers = G.problems.filter((p) => p.key_at === i).map((p) => p.label);
     return h('div', { class: 'sheet key-sheet' },
       h('img', { src: pageUrl(G.answer_key, i), alt: '', draggable: false }),
@@ -87,7 +88,7 @@ function buildKeyPages() {
 // where the column scrolls to when the key opens and when the problem changes; scrolling it by
 // hand is left alone, so an answer running on over the next page is read by carrying on down.
 function scrollKeyToProblem() {
-  const target = $('#key-pages').children[problem().key_at];
+  const target = keyPages.children[problem().key_at];
   if (target) target.scrollIntoView({ block: 'start' });
 }
 
@@ -645,57 +646,77 @@ viewer.addEventListener('dblclick', (e) => {
 
 // ------------------------------------------------------------------ zoom
 
-// A two-finger pinch zooms the student's pages about the point under the fingers. The sheets are
-// made wider rather than scaled, so comment boxes grow with them and every rect-based placement
-// above stays exact. The zoom is kept across students and pages: the same spot on the next test.
-let zoom = 1;
-let gesturing = false; // WebKit sends its own gesture events; ignore its ctrl+wheel while they run
+// A two-finger pinch zooms a column of pages about the point under the fingers: the student's
+// pages, and the answer key's, each with a zoom of its own. The sheets are made wider rather than
+// scaled, so comment boxes grow with them and every rect-based placement above stays exact. A zoom
+// is kept across students and pages: the same spot on the next test.
+function pinchZoom(scroller, sheetsOf) {
+  let zoom = 1;
+  let gesturing = false; // WebKit sends its own gesture events; ignore its ctrl+wheel while they run
+  let gestureStart = 1;
 
-// The sheet at that height, or the first one: the point on it stays under the fingers.
-function sheetAt(clientY) {
-  const all = sheets();
-  return all.find((el) => {
-    const r = el.getBoundingClientRect();
-    return clientY >= r.top && clientY <= r.bottom;
-  }) || all[0];
+  // The sheet at that height, or the first one: the point on it stays under the fingers.
+  function sheetAt(clientY) {
+    const all = sheetsOf();
+    return all.find((el) => {
+      const r = el.getBoundingClientRect();
+      return clientY >= r.top && clientY <= r.bottom;
+    }) || all[0];
+  }
+
+  function zoomTo(z, clientX, clientY) {
+    z = clamp(z, 0.5, 5);
+    const sheet = sheetAt(clientY);
+    if (z === zoom || !sheet) return;
+    const before = sheet.getBoundingClientRect();
+    const fx = (clientX - before.left) / before.width;
+    const fy = (clientY - before.top) / before.height;
+    zoom = z;
+    scroller.style.setProperty('--zoom', z);
+    if (!before.width || !before.height) return; // a closed key column: nothing on screen to keep still
+    const after = sheet.getBoundingClientRect();
+    scroller.scrollLeft += after.left + fx * after.width - clientX;
+    scroller.scrollTop += after.top + fy * after.height - clientY;
+  }
+
+  // Chrome and Firefox report a trackpad pinch as a wheel event with ctrlKey set.
+  scroller.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    if (!gesturing) zoomTo(zoom * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+  }, { passive: false });
+
+  // Safari and the app's WebKit window report it as gesture events carrying a cumulative scale.
+  scroller.addEventListener('gesturestart', (e) => {
+    e.preventDefault();
+    gesturing = true;
+    gestureStart = zoom;
+  });
+  scroller.addEventListener('gesturechange', (e) => {
+    e.preventDefault();
+    zoomTo(gestureStart * e.scale, e.clientX, e.clientY);
+  });
+  scroller.addEventListener('gestureend', (e) => {
+    e.preventDefault();
+    gesturing = false;
+  });
+
+  return {
+    scroller,
+    reset() {
+      const r = scroller.getBoundingClientRect();
+      zoomTo(1, r.left, r.top);
+    },
+  };
 }
 
-function zoomTo(z, clientX, clientY) {
-  z = clamp(z, 0.5, 5);
-  const sheet = sheetAt(clientY);
-  if (z === zoom || !sheet) return;
-  const before = sheet.getBoundingClientRect();
-  const fx = (clientX - before.left) / before.width;
-  const fy = (clientY - before.top) / before.height;
-  zoom = z;
-  viewer.style.setProperty('--zoom', z);
-  const after = sheet.getBoundingClientRect();
-  viewer.scrollLeft += after.left + fx * after.width - clientX;
-  viewer.scrollTop += after.top + fy * after.height - clientY;
+const zooms = [pinchZoom(viewer, sheets), pinchZoom(keyPages, () => [...keyPages.children])];
+
+// `0` puts back the zoom of the column under the pointer, or of both when it is over neither.
+function resetZoom() {
+  const hovered = zooms.filter((z) => z.scroller.matches(':hover'));
+  for (const z of hovered.length ? hovered : zooms) z.reset();
 }
-
-// Chrome and Firefox report a trackpad pinch as a wheel event with ctrlKey set.
-viewer.addEventListener('wheel', (e) => {
-  if (!e.ctrlKey) return;
-  e.preventDefault();
-  if (!gesturing) zoomTo(zoom * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
-}, { passive: false });
-
-// Safari and the app's WebKit window report it as gesture events carrying a cumulative scale.
-let gestureStart = 1;
-viewer.addEventListener('gesturestart', (e) => {
-  e.preventDefault();
-  gesturing = true;
-  gestureStart = zoom;
-});
-viewer.addEventListener('gesturechange', (e) => {
-  e.preventDefault();
-  zoomTo(gestureStart * e.scale, e.clientX, e.clientY);
-});
-viewer.addEventListener('gestureend', (e) => {
-  e.preventDefault();
-  gesturing = false;
-});
 
 // ------------------------------------------------------------------ comments
 
@@ -848,8 +869,7 @@ document.addEventListener('keydown', (e) => {
     toggleKey();
   } else if (e.key === '0') {
     e.preventDefault();
-    const r = viewer.getBoundingClientRect();
-    zoomTo(1, r.left, r.top);
+    resetZoom();
   } else if (e.key === 'Escape') {
     closeSpot();
   }
