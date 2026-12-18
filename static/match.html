@@ -27,9 +27,11 @@
   <button id="next-page">Next page</button>
 </div>
 <div class="workspace three">
-  <aside class="leftbar"><ol id="subs" class="sub-list"></ol></aside>
-  <div class="viewer"><div class="sheet"><img id="page" alt=""></div></div>
-  <aside class="sidebar">
+  <aside class="leftbar" id="leftbar"><ol id="subs" class="sub-list"></ol></aside>
+  <div class="splitter" id="left-splitter"></div>
+  <div class="viewer" id="match-viewer"><div class="sheet"><img id="page" alt=""></div></div>
+  <div class="splitter" id="side-splitter"></div>
+  <aside class="sidebar" id="sidebar">
     <input id="filter" placeholder="Filter" autocomplete="off" spellcheck="false">
     <ul id="roster" class="roster-list"></ul>
   </aside>

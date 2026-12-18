@@ -88,6 +88,12 @@ CREATE TABLE IF NOT EXISTS graded (
     problem_id INTEGER NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
     PRIMARY KEY (submission_id, problem_id)
 );
+-- How the screens are laid out (column widths), as JSON. Kept here rather than in the browser
+-- because the app's window forgets its storage on quitting and gets a new port every launch.
+CREATE TABLE IF NOT EXISTS prefs (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_students_course ON students(course_id);
 CREATE INDEX IF NOT EXISTS idx_problems_assignment ON problems(assignment_id);
 CREATE INDEX IF NOT EXISTS idx_submission_pages ON submission_pages(submission_id);

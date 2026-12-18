@@ -247,3 +247,94 @@ function typedConfirmBox(message, word = 'yes', okLabel = 'Delete') {
 function showImage(src, cls = '') {
   openModal(h('img', { src, alt: '', class: cls }), 'image');
 }
+
+// ------------------------------------------------------------------ column splitters
+
+// How the screens are laid out (`GET /api/prefs`), fetched once per page however many ask.
+let prefsLoading = null;
+function loadPrefs() {
+  prefsLoading ||= GET('/api/prefs').catch(() => ({}));
+  return prefsLoading;
+}
+
+// A handle between two columns of a workspace, dragged to resize one of them, like the panes of a
+// code editor. `column` is the column it sizes and `side` which side of the handle that column is
+// on; the page columns (`give`) take what is left, each down to its own min-width, and the column
+// itself never goes under its min-width either. The width is kept on the server as the pref
+// `width.<name>` -- not in browser storage, which the app's window loses on quitting and which
+// belongs to a port the app picks anew every launch -- and a double-click puts the stylesheet's back.
+//
+// A `collapsible` column dragged under half its min-width shuts: hidden, with the handle left as a
+// strip at the edge to drag it back out, or double-click. `around(change)` is handed each change so
+// the caller can keep its scroll position across it, and `onstart` runs as a drag begins.
+function splitter(handle, column, { name, side = 'right', give = [], collapsible = false, around = (f) => f(), onstart = () => {} }) {
+  const prefKey = `width.${name}`;
+  const minWidth = (el) => parseFloat(getComputedStyle(el).minWidth) || 0;
+  let touched = false; // dragged or reset before the stored width arrived: that one is stale
+
+  function write(v) {
+    touched = true;
+    PUT(`/api/prefs/${encodeURIComponent(prefKey)}`, { value: v === null ? null : Math.round(v) }).catch(() => {});
+  }
+
+  // null is the stylesheet's width, 0 a collapsed column. The column still gives way to a window
+  // narrowing under it, so a width that fitted a bigger window never pushes anything off screen.
+  function apply(w) {
+    const shut = collapsible && w === 0;
+    column.classList.toggle('collapsed', shut);
+    handle.classList.toggle('collapsed', shut);
+    column.style.flex = w === null || shut ? '' : `0 1 ${w}px`;
+    handle.title = shut ? 'Drag to show this column again, or double-click' : 'Drag to resize, double-click to reset';
+  }
+  apply(null);
+  loadPrefs().then((prefs) => {
+    const v = prefs[prefKey];
+    if (!touched && typeof v === 'number' && (v > 0 || collapsible)) around(() => apply(v));
+  });
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    onstart();
+    touched = true;
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const shut = column.classList.contains('collapsed');
+    const startW = shut ? 0 : column.getBoundingClientRect().width;
+    const min = minWidth(column);
+    // The room the page columns can give up, which the minimum cannot override.
+    const room = give.filter((el) => !el.hidden)
+      .reduce((sum, el) => sum + Math.max(0, el.getBoundingClientRect().width - minWidth(el)), 0);
+    const max = Math.max(min, startW + room - (shut ? handle.getBoundingClientRect().width : 0));
+    let width = startW;
+    let moved = false;
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing');
+
+    function move(ev) {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < 2) return; // a click, or the first half of a double-click
+      moved = true;
+      const w = startW + (side === 'right' ? -dx : dx);
+      width = collapsible && w < min / 2 ? 0 : Math.min(max, Math.max(min, w));
+      around(() => apply(width));
+    }
+    function end() {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      if (moved) write(width);
+    }
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  });
+
+  handle.addEventListener('dblclick', () => {
+    onstart();
+    around(() => apply(null));
+    write(null);
+  });
+}

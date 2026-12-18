@@ -154,4 +154,8 @@ async function load() {
   $('#filter').focus();
 }
 
+// Both side columns are dragged wider or narrower; the page takes what they leave.
+splitter($('#left-splitter'), $('#leftbar'), { name: 'match.left', side: 'left', give: [$('#match-viewer')] });
+splitter($('#side-splitter'), $('#sidebar'), { name: 'match.side', give: [$('#match-viewer')] });
+
 load();

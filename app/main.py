@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import webbrowser
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import uvicorn
@@ -284,6 +285,34 @@ class AnnotationPatch(BaseModel):
 
 class GradedIn(BaseModel):
     graded: bool
+
+
+class PrefIn(BaseModel):
+    value: Any = None  # any JSON; null removes the preference
+
+
+# ---------------------------------------------------------------- prefs
+
+# How the screens are laid out (column widths), not grading data: kept in the database because the
+# app's window forgets browser storage when it quits, and its port, and so its origin, changes on
+# every launch.
+@app.get("/api/prefs")
+def get_prefs():
+    with db.session() as conn:
+        return {r["key"]: json.loads(r["value"]) for r in conn.execute("SELECT key, value FROM prefs")}
+
+
+@app.put("/api/prefs/{key}")
+def put_pref(key: str, body: PrefIn):
+    with db.session() as conn:
+        if body.value is None:
+            conn.execute("DELETE FROM prefs WHERE key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(body.value)),
+            )
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- courses

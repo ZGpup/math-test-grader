@@ -191,11 +191,52 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
   flex-wrap: wrap;
 }
 .toolbar .student { font-size: 19px; font-weight: bold; }
-.workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; }
-.workspace.three { grid-template-columns: 210px minmax(0, 1fr) 280px; }
-.viewer { overflow: auto; background: var(--bg-sunken); padding: 16px; }
-.sidebar { overflow: auto; border-left: 1px solid var(--border); padding: 10px 14px 40px; background: var(--bg); }
-.leftbar { overflow: auto; border-right: 1px solid var(--border); background: var(--bg); }
+/* Columns in a row, the page column taking what the others leave. A flex row rather than a grid, so
+   a hidden column (the answer key, a collapsed sidebar) simply drops out with its handle. The side
+   columns' widths are dragged by the handles between them (`splitter` in static/js/common.js), which
+   set an inline `flex` on the column; these are the widths before any drag and after a reset. */
+.workspace { flex: 1; min-height: 0; display: flex; }
+.workspace > * { min-height: 0; }
+.viewer { flex: 1 1 0; min-width: 150px; overflow: auto; background: var(--bg-sunken); padding: 16px; }
+.sidebar { flex: 0 1 350px; min-width: 220px; overflow: auto; border-left: 1px solid var(--border); padding: 10px 14px 40px; background: var(--bg); }
+.leftbar { flex: 0 1 210px; min-width: 120px; overflow: auto; border-right: 1px solid var(--border); background: var(--bg); }
+.workspace.three .sidebar { flex-basis: 280px; }
+
+/* A drag handle between two columns, laid over the border so it takes no room of its own. */
+.splitter {
+  flex: 0 0 0;
+  position: relative;
+  z-index: 5;
+  touch-action: none;
+}
+.splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  cursor: col-resize;
+}
+.splitter:hover::before, .splitter.dragging::before { background: var(--accent); opacity: 0.5; }
+/* With its column dragged shut, the handle is a strip of its own at the edge, to drag it back. */
+.splitter.collapsed { flex-basis: 12px; background: var(--bg); border-left: 1px solid var(--border); }
+.splitter.collapsed::before { left: 0; width: 12px; }
+.splitter.collapsed::after {
+  content: '‹';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 12px;
+  transform: translateY(-50%);
+  text-align: center;
+  color: var(--muted);
+  pointer-events: none;
+}
+.sidebar.collapsed { display: none; }
+/* While dragging: the resize cursor everywhere, and nothing selected along the way. */
+body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+body.resizing * { cursor: col-resize !important; }
 
 .sheet {
   position: relative;
@@ -212,19 +253,23 @@ body.app { height: 100vh; display: flex; flex-direction: column; overflow: hidde
 .sheet img { display: block; width: 100%; -webkit-user-drag: none; }
 /* Pinch zoom on the grading page widens the sheets themselves rather than scaling them, so annotation
    sizes (container units) and positions (percentages) follow and placing a comment stays exact.
-   The answer key column zooms the same way, with a zoom of its own. */
-#viewer .sheet, #key-viewer .sheet { width: calc(100% * var(--zoom, 1)); max-width: calc(980px * var(--zoom, 1)); }
+   The answer key column zooms the same way, with a zoom of its own.
+   No 980px cap here, as elsewhere: a column dragged wider is room for the page to fill. */
+#viewer .sheet, #key-viewer .sheet { width: calc(100% * var(--zoom, 1)); max-width: none; }
 /* A problem running over several pages has them all stacked here, in page order. */
 #viewer .sheet + .sheet { margin-top: 14px; }
 .sheet.drop-target { outline: 2px solid var(--accent); }
 
 /* The answer key is a column of its own beside the student's work, holding every key page and
    scrolling on its own, so the student's page stays put while the key is read. Annotation sizes
-   are container units of their own sheet, so the boxes stay true to the page at half the width. */
-.workspace.with-key { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 350px; }
-/* The heading sits above the pages rather than scrolling with them, so a key zoomed wider than the
+   are container units of their own sheet, so the boxes stay true to the page at half the width.
+   It takes half the room the sidebar leaves until its handle is dragged.
+   The heading sits above the pages rather than scrolling with them, so a key zoomed wider than the
    column and scrolled sideways never carries it off. */
 .key-viewer {
+  /* Starting from the student's column's padding (.viewer) rather than 0, so the halves are equal. */
+  flex: 1 1 32px;
+  min-width: 150px;
   display: flex;
   flex-direction: column;
   min-height: 0;

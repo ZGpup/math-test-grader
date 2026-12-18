@@ -105,7 +105,7 @@ function renderKey() {
   button.classList.toggle('on', on);
   button.title = `${on ? 'Hide' : 'Show'} the answer key (a)`;
   keyViewer.hidden = !on;
-  $('#workspace').classList.toggle('with-key', on);
+  $('#key-splitter').hidden = !on;
   if (!on) {
     keyScrolledFor = null;
     return;
@@ -664,19 +664,27 @@ function pinchZoom(scroller, sheetsOf) {
     }) || all[0];
   }
 
-  function zoomTo(z, clientX, clientY) {
-    z = clamp(z, 0.5, 5);
+  // Makes a change that resizes the sheets, keeping the spot on the page at (clientX, clientY)
+  // where it is on screen.
+  function keepStill(clientX, clientY, change) {
     const sheet = sheetAt(clientY);
-    if (z === zoom || !sheet) return;
-    const before = sheet.getBoundingClientRect();
+    const before = sheet && sheet.getBoundingClientRect();
+    change();
+    if (!before || !before.width || !before.height) return; // a closed key column: nothing on screen to keep still
     const fx = (clientX - before.left) / before.width;
     const fy = (clientY - before.top) / before.height;
-    zoom = z;
-    scroller.style.setProperty('--zoom', z);
-    if (!before.width || !before.height) return; // a closed key column: nothing on screen to keep still
     const after = sheet.getBoundingClientRect();
     scroller.scrollLeft += after.left + fx * after.width - clientX;
     scroller.scrollTop += after.top + fy * after.height - clientY;
+  }
+
+  function zoomTo(z, clientX, clientY) {
+    z = clamp(z, 0.5, 5);
+    if (z === zoom || !sheetsOf().length) return;
+    keepStill(clientX, clientY, () => {
+      zoom = z;
+      scroller.style.setProperty('--zoom', z);
+    });
   }
 
   // Chrome and Firefox report a trackpad pinch as a wheel event with ctrlKey set.
@@ -707,6 +715,11 @@ function pinchZoom(scroller, sheetsOf) {
       const r = scroller.getBoundingClientRect();
       zoomTo(1, r.left, r.top);
     },
+    // A column resized by its handle: the line at the top of it stays at the top.
+    hold(change) {
+      const r = scroller.getBoundingClientRect();
+      keepStill(r.left + r.width / 2, r.top + 1, change);
+    },
   };
 }
 
@@ -717,6 +730,19 @@ function resetZoom() {
   const hovered = zooms.filter((z) => z.scroller.matches(':hover'));
   for (const z of hovered.length ? hovered : zooms) z.reset();
 }
+
+// ------------------------------------------------------------------ column widths
+
+// The answer key and the sidebar are dragged narrower or wider by the handle on their left, the
+// student's work taking what they leave. The sheets are as wide as their column, so a resize keeps
+// the line at the top of each column where it was, as a pinch does, and closes a double-click box
+// written for where the page used to be. The sidebar can be dragged shut altogether, Enter still
+// being Next, and is opened again from the strip it leaves.
+const holdingScroll = (change) => zooms[0].hold(() => zooms[1].hold(change));
+splitter($('#key-splitter'), keyViewer, { name: 'grade.key', give: [viewer], around: holdingScroll, onstart: closeSpot });
+splitter($('#side-splitter'), $('#sidebar'), {
+  name: 'grade.side', give: [viewer, keyViewer], collapsible: true, around: holdingScroll, onstart: closeSpot,
+});
 
 // ------------------------------------------------------------------ comments
 
